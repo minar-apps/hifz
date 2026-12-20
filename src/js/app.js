@@ -696,6 +696,7 @@ function renderTest(kind, arg) {
     micAdded: 0,
     micFlags: {}, // wordIndex -> { code, source: "tilawa" }
     micLastFlag: null, // { label, word, key } shown big so the mistake is unmissable
+    micHeard: "", // last word the engine heard, so following is visible
     audioCtx: null,
     rangeIdx: 0,
     activeMic: null,
@@ -722,7 +723,9 @@ function renderTest(kind, arg) {
     if (T.activeMic) {
       const m = T.activeMic;
       T.activeMic = null;
-      await m.stop();
+      const finalEvents = await m.stop();
+      // Ending the session decides every open mistake — apply those final flags.
+      if (Array.isArray(finalEvents)) finalEvents.forEach(ev => handleTilawaEvent(ev));
     }
     if (T.micPhase === "listening" || T.micPhase === "loading") {
       T.micPhase = "idle";
@@ -730,10 +733,10 @@ function renderTest(kind, arg) {
     }
   }
 
-  function finish() {
+  async function finish() {
     if (T.done) return;
+    await stopMic(); // final checker decisions land before scoring
     T.done = true;
-    stopMic();
     const sc = score(), pass = spec.limit == null ? true : sc.total <= spec.limit;
     const perKey = {}; spec.keys.forEach(k => (perKey[k] = 0));
     Object.entries(T.marks).forEach(([i, m]) => { perKey[words[i].key] += m === "mis" ? 1 : 0.5; });
@@ -810,14 +813,21 @@ function renderTest(kind, arg) {
         const hit = mapTilawaRef(obs.word, wordMap);
         if (hit && typeof hit.realPos === "number") {
           T.cur = hit.realPos;
+          T.micHeard = words[hit.wordIndex] ? words[hit.wordIndex].t : "";
         }
+      }
+      if (ev.expected) {
+        const hit = mapTilawaRef(ev.expected, wordMap);
+        if (hit && typeof hit.realPos === "number" && !obs) T.cur = hit.realPos;
       }
       draw();
       return;
     }
     if (ev.type === "checker") {
       const cls = ev.errorClass || "";
-      const loc = ev.location && (ev.location.expected || ev.location.word || ev.location.at || ev.location.start);
+      // location is a WordRef {surah, ayah, word} directly (tilawa event schema v1)
+      const loc = ev.location && typeof ev.location.surah === "number" ? ev.location
+        : ev.location && (ev.location.expected || ev.location.at || ev.location.start);
       const hit = loc ? mapTilawaRef(loc, wordMap) : null;
       const targetIdx = hit ? hit.wordIndex : (real[T.cur] ? real[T.cur].i : null);
 
@@ -833,6 +843,11 @@ function renderTest(kind, arg) {
         return;
       }
 
+      if (ev.state === "uncertain") {
+        T.micNote = "That word was unclear — it stays flagged. Repeat it clearly.";
+        draw();
+        return;
+      }
       if (ev.state === "confirmed" || ev.state === "suspected") {
         const label =
           cls === "wrong_word" ? "Wrong word"
@@ -856,7 +871,16 @@ function renderTest(kind, arg) {
           T.micNote = `${label} flagged.`;
           buzzWrong();
         } else {
-          T.micNote = `Listening… possible ${label.toLowerCase()}.`;
+          // Suspected: flag immediately (amber) + beep, so a mistake is never silent.
+          // Lite sometimes never confirms (ends uncertain), so waiting = no flag at all.
+          if (targetIdx != null && !T.micFlags[targetIdx]) {
+            T.marks[targetIdx] = T.marks[targetIdx] || "stuck";
+            T.micFlags[targetIdx] = { code: cls, source: "tilawa", suspected: true };
+            const fw = words[targetIdx];
+            T.micLastFlag = { label: "Possible " + label.toLowerCase(), word: fw ? fw.t : "", key: fw ? fw.key : "" };
+            buzzWrong();
+          }
+          T.micNote = `Possible ${label.toLowerCase()} — repeat the word correctly to clear it.`;
         }
         draw();
       }
@@ -1006,6 +1030,7 @@ function renderTest(kind, arg) {
           <div class="mic-meter" aria-label="Microphone level"><i style="width:${T.micLevel}%"></i></div>
         </div>
         ${T.micLastFlag ? `<div class="mic-flag-big">✕ ${esc(T.micLastFlag.label)}${T.micLastFlag.word ? ` — <span class="flag-word">${esc(T.micLastFlag.word)}</span>` : ""}${T.micLastFlag.key ? ` <span class="muted small">(${esc(T.micLastFlag.key)})</span>` : ""}<br><span class="small">The word is marked red below. Repeat it correctly to clear the flag.</span></div>` : T.micNote ? `<div class="mic-flag">${esc(T.micNote)}</div>` : ""}
+        ${T.micHeard ? `<div class="mic-flag">Heard: <b style="font-family:var(--quran-font);font-size:18px">${esc(T.micHeard)}</b></div>` : `<div class="mic-flag">Recite aloud — the word it hears will show here. If nothing shows, it is not hearing you.</div>`}
         ${T.micAdded ? `<div class="mic-flag">Added words detected: <b>${T.micAdded}</b></div>` : ""}
         <div class="mic-note">Hafs recitation only. Fast <i>hadr</i> and children’s voices are not supported; self-corrections clear provisional flags automatically.</div>
       </div>`;
