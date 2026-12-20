@@ -695,6 +695,8 @@ function renderTest(kind, arg) {
     micNote: "",
     micAdded: 0,
     micFlags: {}, // wordIndex -> { code, source: "tilawa" }
+    micLastFlag: null, // { label, word, key } shown big so the mistake is unmissable
+    audioCtx: null,
     rangeIdx: 0,
     activeMic: null,
     abortCtrl: null,
@@ -776,6 +778,29 @@ function renderTest(kind, arg) {
     window.scrollTo(0, 0);
   }
 
+  function buzzWrong() {
+    try { if (navigator.vibrate) navigator.vibrate([120, 60, 120]); } catch { /* ignore */ }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!T.audioCtx) T.audioCtx = new AC();
+      const ctx = T.audioCtx;
+      if (ctx.state === "suspended") ctx.resume();
+      const t0 = ctx.currentTime;
+      [0, 0.22].forEach(off => {
+        const osc = ctx.createOscillator(), gain = ctx.createGain();
+        osc.type = "square";
+        osc.frequency.value = 160;
+        gain.gain.setValueAtTime(0.0001, t0 + off);
+        gain.gain.exponentialRampToValueAtTime(0.18, t0 + off + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + off + 0.18);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(t0 + off);
+        osc.stop(t0 + off + 0.2);
+      });
+    } catch { /* ignore */ }
+  }
+
   function handleTilawaEvent(ev) {
     if (!ev || T.done || T.mode !== "mic") return;
     if (ev.type === "position") {
@@ -801,6 +826,7 @@ function renderTest(kind, arg) {
         if (targetIdx != null && T.micFlags[targetIdx]) {
           delete T.micFlags[targetIdx];
           if (T.marks[targetIdx]) delete T.marks[targetIdx];
+          T.micLastFlag = null;
           T.micNote = "Self-correction detected — flag cleared.";
           draw();
         }
@@ -825,7 +851,10 @@ function renderTest(kind, arg) {
             T.marks[targetIdx] = "mis";
             T.micFlags[targetIdx] = { code: cls, source: "tilawa" };
           }
+          const fw = targetIdx != null ? words[targetIdx] : null;
+          T.micLastFlag = { label, word: fw ? fw.t : "", key: fw ? fw.key : "" };
           T.micNote = `${label} flagged.`;
+          buzzWrong();
         } else {
           T.micNote = `Listening… possible ${label.toLowerCase()}.`;
         }
@@ -846,6 +875,12 @@ function renderTest(kind, arg) {
       return;
     }
 
+    // Unlock the buzzer sound inside the tap (required by iOS Safari).
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC && !T.audioCtx) T.audioCtx = new AC();
+      if (T.audioCtx && T.audioCtx.state === "suspended") T.audioCtx.resume();
+    } catch { /* ignore */ }
     // Call synchronously inside the user's click/tap handler (required by iOS Safari).
     let prepared = null;
     try {
@@ -970,7 +1005,7 @@ function renderTest(kind, arg) {
           <span class="mic-status ${esc(T.micState)}"><i class="dot"></i>${esc(stateLabel(T.micState))}</span>
           <div class="mic-meter" aria-label="Microphone level"><i style="width:${T.micLevel}%"></i></div>
         </div>
-        ${T.micNote ? `<div class="mic-flag">${esc(T.micNote)}</div>` : ""}
+        ${T.micLastFlag ? `<div class="mic-flag-big">✕ ${esc(T.micLastFlag.label)}${T.micLastFlag.word ? ` — <span class="flag-word">${esc(T.micLastFlag.word)}</span>` : ""}${T.micLastFlag.key ? ` <span class="muted small">(${esc(T.micLastFlag.key)})</span>` : ""}<br><span class="small">The word is marked red below. Repeat it correctly to clear the flag.</span></div>` : T.micNote ? `<div class="mic-flag">${esc(T.micNote)}</div>` : ""}
         ${T.micAdded ? `<div class="mic-flag">Added words detected: <b>${T.micAdded}</b></div>` : ""}
         <div class="mic-note">Hafs recitation only. Fast <i>hadr</i> and children’s voices are not supported; self-corrections clear provisional flags automatically.</div>
       </div>`;
@@ -1003,7 +1038,7 @@ function renderTest(kind, arg) {
     const ustad = T.mode === "ustad";
     const mic = T.mode === "mic";
     const body = renderVerses(spec.keys, words, { block: true, headers: true, tap: ustad, cls: w => {
-      if (T.marks[w.i]) return T.marks[w.i];
+      if (T.marks[w.i]) return T.marks[w.i] + (mic && T.micFlags[w.i] ? " shake" : "");
       if (ustad) return "";
       const pos = posOf.get(w.i);
       if (mic) {

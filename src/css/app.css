@@ -187,7 +187,9 @@ h1, h2, h3 { margin: 0; line-height: 1.25; }
 .w.hid::selection { background: transparent; }
 .w.peek { color: var(--warn); background: var(--warn-soft); }
 .w.fl { color: var(--ink-3); }
-.w.mis { color: var(--bad); background: var(--bad-soft); }
+.w.mis { color: var(--bad); background: var(--bad-soft); box-shadow: 0 0 0 2px var(--bad) inset; font-weight: 700; }
+.w.shake { display: inline-block; animation: wshake .45s ease-in-out 2; }
+@keyframes wshake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-4px); } 40% { transform: translateX(4px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(3px); } }
 .w.stuck { color: var(--warn); background: var(--warn-soft); }
 .w.good { color: var(--ink); }
 .w.cursor { box-shadow: 0 0 0 2px var(--brand) inset; }
@@ -366,6 +368,8 @@ body.immersive .player { bottom: calc(86px + env(safe-area-inset-bottom)); }
 .mic-note { font-size: 12.5px; color: var(--ink-2); background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; line-height: 1.45; }
 .mic-err { font-size: 12.5px; color: var(--bad); background: var(--bad-soft); border-radius: 12px; padding: 10px 12px; line-height: 1.45; }
 .mic-flag { font-size: 12px; color: var(--ink-2); }
+.mic-flag-big { font-size: 15px; font-weight: 700; color: var(--bad); background: var(--bad-soft); border: 2px solid var(--bad); border-radius: 12px; padding: 10px 12px; line-height: 1.5; }
+.mic-flag-big .flag-word { font-family: var(--quran-font); font-size: 26px; }
 .seg button { white-space: nowrap; }
 .mic-select { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .mic-select select { max-width: 100%; }
