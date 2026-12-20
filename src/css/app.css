@@ -371,5 +371,13 @@ body.immersive .player { bottom: calc(86px + env(safe-area-inset-bottom)); }
 .mic-flag-big { font-size: 15px; font-weight: 700; color: var(--bad); background: var(--bad-soft); border: 2px solid var(--bad); border-radius: 12px; padding: 10px 12px; line-height: 1.5; }
 .mic-flag-big .flag-word { font-family: var(--quran-font); font-size: 26px; }
 .seg button { white-space: nowrap; }
+.mic-dock { align-items: flex-end; justify-content: space-around; }
+.mic-side { display: flex; flex-direction: column; align-items: center; gap: 2px; background: none; border: 0; color: var(--ink-2); font-size: 13px; cursor: pointer; min-width: 72px; padding: 6px; }
+.mic-side svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.mic-side.on { color: var(--brand); font-weight: 700; }
+.mic-big { width: 76px; height: 76px; border-radius: 50%; border: 6px solid color-mix(in srgb, var(--brand) 25%, transparent); background: var(--brand); color: #fff; cursor: pointer; display: grid; place-items: center; flex: none; }
+.mic-big svg { width: 34px; height: 34px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.mic-big.listening { background: var(--bad); animation: micpulse 1.2s ease-in-out infinite; }
+.mushaf.hide-words .w:not(.good):not(.mis):not(.stuck):not(.cursor) { color: transparent; background: var(--hid); border-radius: 8px; }
 .mic-select { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .mic-select select { max-width: 100%; }

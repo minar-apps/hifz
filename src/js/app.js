@@ -449,28 +449,175 @@ function renderSurah(s) {
   if (!(s >= 1 && s <= 114)) { location.hash = "#/quran"; return; }
   S.lastRead = s; save();
   const S_ = Quran.surah(s);
-  setTop(S_.tr, { back: "#/quran", tab: "quran", right: `<button class="icon-btn" data-top="play" aria-label="Play surah">${ICON.play}</button><button class="icon-btn" data-top="menu" aria-label="Options">${ICON.more}</button>` });
+  setTop(S_.tr, { back: "#/quran", tab: "quran", immersive: true, right: `<button class="icon-btn" data-top="play" aria-label="Play surah">${ICON.play}</button><button class="icon-btn" data-top="menu" aria-label="Options">${ICON.more}</button>` });
   const us = Quran.units(s, num());
-  let html = "", lastPage = null;
-  const showBismHeader = num() !== "ahmadi" && Quran.hasBism(s);
-  us.forEach(u => {
-    const pg = Quran.pageOf(u.s, u.a);
-    if (pg !== lastPage && lastPage !== null) html += `<span class="page-mark">PAGE ${pg} · JUZ ${Quran.juzOf(u.s, u.a)}</span>`;
-    lastPage = pg;
-    const memo = isMem(u.key) ? ' style="text-decoration: underline 1px color-mix(in srgb, var(--ok) 55%, transparent); text-underline-offset: 12px"' : "";
-    if (u.bism) html += `<div class="bism verse" data-key="${u.key}">${esc(u.text)} <span class="aya-no">${AR(u.n)}</span></div>`;
-    else html += `<span class="verse" data-key="${u.key}"${memo}>${Quran.tokens(u.text).map(t => t.mark ? `<span class="mark">${t.t}</span>` : t.t).join(" ")} <span class="aya-no">${AR(u.n)}</span></span> `;
-  });
-  const pct = surahPct(s);
-  view().innerHTML = `
-    <div class="surah-banner"><div class="ar">${esc(S_.ar)}</div>
-      <div class="meta">${esc(S_.en)} · ${S_.type === "Meccan" ? "Makki" : "Madani"} · ${Quran.verseCount(s, num())} verses · Juz ${Quran.juzOf(s, 1)} · Page ${Quran.pageOf(s, 1)}</div>
-      ${pct > 0 ? `<div style="margin-top:8px"><span class="pill ok">${Math.round(pct * 100)}% memorized</span></div>` : ""}</div>
-    ${showBismHeader ? `<div class="bism">${esc(Quran.splitFirst(s).bism)}</div>` : ""}
-    <div class="mushaf">${html}</div>
-    <p class="muted small" style="text-align:center;margin-top:20px">Tap any verse for audio and memorization options.</p>`;
   const keys = us.map(u => u.key);
+  const words = wordsOf(keys), real = words.filter(w => !w.mark);
+  const posOf = new Map(real.map((w, i) => [w.i, i]));
+  const wordMap = buildTilawaWordMap(words, posOf, Quran.hasBism);
+  const ranges = keysToTanzilRanges(keys, Quran.hasBism);
+  const M = { phase: "idle", state: "acquiring", err: "", note: "", heard: "", readingFrom: "", cur: -1, marks: {}, flags: {}, lastFlag: null, hide: false, active: null, abort: null, prepared: null, audioCtx: null, progress: 0 };
+
+  function buzz() {
+    try { if (navigator.vibrate) navigator.vibrate([120, 60, 120]); } catch { /* ignore */ }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!M.audioCtx) M.audioCtx = new AC();
+      const ctx = M.audioCtx;
+      if (ctx.state === "suspended") ctx.resume();
+      const t0 = ctx.currentTime;
+      [0, 0.22].forEach(off => {
+        const osc = ctx.createOscillator(), gain = ctx.createGain();
+        osc.type = "square"; osc.frequency.value = 160;
+        gain.gain.setValueAtTime(0.0001, t0 + off);
+        gain.gain.exponentialRampToValueAtTime(0.18, t0 + off + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + off + 0.18);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(t0 + off); osc.stop(t0 + off + 0.2);
+      });
+    } catch { /* ignore */ }
+  }
+
+  function draw() {
+    let html = "", lastPage = null;
+    const byKey = {};
+    words.forEach(w => (byKey[w.key] = byKey[w.key] || []).push(w));
+    us.forEach(u => {
+      const pg = Quran.pageOf(u.s, u.a);
+      if (pg !== lastPage && lastPage !== null) html += `<span class="page-mark">PAGE ${pg} · JUZ ${Quran.juzOf(u.s, u.a)}</span>`;
+      lastPage = pg;
+      const ws = (byKey[u.key] || []).map(w => {
+        if (w.mark) return `<span class="mark">${w.t}</span>`;
+        const pos = posOf.get(w.i);
+        let c = "";
+        if (M.marks[w.i]) c = M.marks[w.i] + (M.flags[w.i] ? " shake" : "");
+        else if (M.phase === "listening" && pos < M.cur) c = "good";
+        else if (M.phase === "listening" && pos === M.cur) c = "cursor";
+        return `<span class="w ${c}" data-w="${w.i}">${w.t}</span>`;
+      }).join(" ");
+      if (u.bism) html += `<div class="bism verse" data-key="${u.key}">${ws} <span class="aya-no">${AR(u.n)}</span></div>`;
+      else html += `<span class="verse" data-key="${u.key}">${ws} <span class="aya-no">${AR(u.n)}</span></span> `;
+    });
+    const pct = surahPct(s);
+    const showBismHeader = num() !== "ahmadi" && Quran.hasBism(s);
+    const status = M.phase === "loading" ? `Preparing voice checker… ${Math.round(M.progress * 100)}% (one-time ~${TILAWA_APPROX_MB} MB download)`
+      : M.phase === "listening" ? (M.state === "locked" ? "Following your recitation" : M.state === "lost" ? "Position lost — keep reciting" : "Listening… recite aloud")
+      : M.phase === "error" ? M.err
+      : "Tap the microphone and recite. Mistakes buzz and turn red.";
+    view().innerHTML = `
+      <div class="surah-banner"><div class="ar">${esc(S_.ar)}</div>
+        <div class="meta">${esc(S_.en)} · ${S_.type === "Meccan" ? "Makki" : "Madani"} · ${Quran.verseCount(s, num())} verses · Juz ${Quran.juzOf(s, 1)} · Page ${Quran.pageOf(s, 1)}</div>
+        ${pct > 0 ? `<div style="margin-top:8px"><span class="pill ok">${Math.round(pct * 100)}% memorized</span></div>` : ""}</div>
+      <div class="mic-panel card" style="margin-bottom:12px">
+        <div class="mic-flag" style="font-size:14px"><b>${esc(status)}</b></div>
+        ${M.phase === "listening" && M.readingFrom ? `<div class="mic-flag" style="font-size:15px">You are reading from <b>${esc(M.readingFrom)}</b></div>` : ""}
+        ${M.heard ? `<div class="mic-flag">Heard: <b style="font-family:var(--quran-font);font-size:18px">${esc(M.heard)}</b></div>` : ""}
+        ${M.lastFlag ? `<div class="mic-flag-big">✕ ${esc(M.lastFlag.label)}${M.lastFlag.word ? ` — <span class="flag-word">${esc(M.lastFlag.word)}</span>` : ""} <span class="muted small">(${esc(M.lastFlag.key)})</span><br><span class="small">Marked red below. Repeat it correctly to clear.</span></div>` : M.note ? `<div class="mic-flag">${esc(M.note)}</div>` : ""}
+      </div>
+      ${showBismHeader ? `<div class="bism">${esc(Quran.splitFirst(s).bism)}</div>` : ""}
+      <div class="mushaf ${M.hide ? "hide-words" : ""}" style="padding-bottom:130px">${html}</div>
+      <div class="dock mic-dock">
+        <button class="mic-side ${M.hide ? "on" : ""}" data-mic="hide">${ICON.eye}<span>${M.hide ? "Show" : "Hide"}</span></button>
+        <button class="mic-big ${M.phase === "listening" || M.phase === "loading" ? "listening" : ""}" data-mic="toggle" aria-label="${M.phase === "listening" ? "Stop listening" : "Start listening"}">${M.phase === "listening" || M.phase === "loading" ? ICON.stop : ICON.mic}</button>
+        <button class="mic-side" data-mic="display">${ICON.text}<span>Display</span></button>
+      </div>`;
+    const cur = $(".w.cursor, .w.mis"); if (cur && M.phase === "listening") { const rc = cur.getBoundingClientRect(); if (rc.bottom > innerHeight - 170 || rc.top < 70) cur.scrollIntoView({ block: "center", behavior: "smooth" }); }
+  }
+
+  function onEvent(ev) {
+    if (!ev) return;
+    if (ev.type === "position") {
+      M.state = ev.state || "acquiring";
+      const obs = ev.observed && ev.observed[0];
+      const ref = (obs && obs.word) || ev.expected;
+      if (ref) {
+        const hit = mapTilawaRef(ref, wordMap);
+        if (hit && typeof hit.realPos === "number") {
+          M.cur = hit.realPos;
+          if (obs) M.heard = words[hit.wordIndex] ? words[hit.wordIndex].t : M.heard;
+          const u = getUnit(hit.key);
+          M.readingFrom = `${S_.tr}, verse ${u ? u.n : ref.ayah}`;
+        }
+      }
+      draw();
+      return;
+    }
+    if (ev.type !== "checker") return;
+    const cls = ev.errorClass || "";
+    const loc = ev.location && typeof ev.location.surah === "number" ? ev.location : null;
+    const hit = loc ? mapTilawaRef(loc, wordMap) : null;
+    const targetIdx = hit ? hit.wordIndex : (real[Math.max(0, M.cur)] ? real[Math.max(0, M.cur)].i : null);
+    const label = cls === "wrong_word" ? "Wrong word" : cls === "omitted_word" ? "Omitted word" : cls === "added_word" ? "Added word" : cls === "skipped_passage" ? "Skipped passage" : "Flagged";
+    if (ev.state === "resolved") {
+      if (targetIdx != null) { delete M.flags[targetIdx]; delete M.marks[targetIdx]; }
+      M.lastFlag = null; M.note = "Self-correction detected — flag cleared."; draw(); return;
+    }
+    if (ev.state === "uncertain") { M.note = "That word was unclear — it stays flagged. Repeat it clearly."; draw(); return; }
+    if (ev.state === "confirmed" || ev.state === "suspected") {
+      if (targetIdx != null) {
+        M.marks[targetIdx] = ev.state === "confirmed" && cls !== "added_word" ? "mis" : (M.marks[targetIdx] || "stuck");
+        M.flags[targetIdx] = { code: cls, suspected: ev.state === "suspected" };
+        const fw = words[targetIdx];
+        M.lastFlag = { label: (ev.state === "suspected" ? "Possible " + label.toLowerCase() : label), word: fw ? fw.t : "", key: fw ? fw.key : "" };
+        buzz();
+      }
+      draw();
+    }
+  }
+
+  async function stopMic() {
+    if (M.abort) { try { M.abort.abort(); } catch { /* ignore */ } M.abort = null; }
+    if (M.prepared) { try { M.prepared.release(); } catch { /* ignore */ } M.prepared = null; }
+    if (M.active) {
+      const m = M.active; M.active = null;
+      const finalEvents = await m.stop();
+      if (Array.isArray(finalEvents)) finalEvents.forEach(onEvent);
+    }
+    if (M.phase === "listening" || M.phase === "loading") M.phase = "idle";
+  }
+
+  function startMic() {
+    if (M.phase === "loading" || M.phase === "listening") { stopMic().then(draw); return; }
+    M.err = ""; M.note = "";
+    if (!isMicSupported()) { M.phase = "error"; M.err = "Microphone needs HTTPS in Safari or Chrome. In-app browsers cannot use it."; draw(); return; }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC && !M.audioCtx) M.audioCtx = new AC();
+      if (M.audioCtx && M.audioCtx.state === "suspended") M.audioCtx.resume();
+    } catch { /* ignore */ }
+    let prepared;
+    try { prepared = prepareMicInGesture(); M.prepared = prepared; }
+    catch (err) { M.phase = "error"; M.err = describeMicError(err); draw(); return; }
+    const ctrl = new AbortController(); M.abort = ctrl;
+    M.phase = "loading"; M.progress = 0; draw();
+    ensureTilawa({ signal: ctrl.signal, onProgress: p => { M.progress = p.fraction || 0; if (M.phase === "loading") draw(); } })
+      .then(tilawa => {
+        if (ctrl.signal.aborted) return null;
+        M.prepared = null;
+        return startMicSession({ tilawa, passage: ranges[0], prepared, onEvent, onLevel: () => {}, onError: err => { M.phase = "error"; M.err = describeMicError(err); draw(); } });
+      })
+      .then(active => {
+        if (!active) return;
+        M.active = active; M.abort = null; M.phase = "listening"; M.state = "acquiring"; draw();
+      })
+      .catch(err => {
+        if (M.prepared) { try { M.prepared.release(); } catch { /* ignore */ } M.prepared = null; }
+        M.abort = null;
+        if (ctrl.signal.aborted) { M.phase = "idle"; draw(); return; }
+        M.phase = "error"; M.err = describeMicError(err); draw();
+      });
+  }
+
+  draw();
   view().onclick = e => {
+    const b = e.target.closest("[data-mic]");
+    if (b) {
+      if (b.dataset.mic === "toggle") startMic();
+      else if (b.dataset.mic === "hide") { M.hide = !M.hide; draw(); }
+      else if (b.dataset.mic === "display") surahMenu(s, keys);
+      return;
+    }
     const v = e.target.closest(".verse"); if (!v) return;
     verseSheet(v.dataset.key, keys);
   };
@@ -479,7 +626,7 @@ function renderSurah(s) {
     if (b.dataset.top === "play") { if (Player.active) Player.stop(); else Player.play(keys, { title: S_.tr }); }
     else surahMenu(s, keys);
   };
-  cleanup = () => { $("#topRight").onclick = null; };
+  cleanup = () => { $("#topRight").onclick = null; stopMic(); };
 }
 function verseSheet(key, keys) {
   const u = getUnit(key), s = u.s;
