@@ -291,12 +291,13 @@ const view = () => $("#view");
 let cleanup = null;
 function route() {
   if (cleanup) { cleanup(); cleanup = null; }
-  const parts = (location.hash.replace(/^#\/?/, "") || "today").split("/");
+  const parts = (location.hash.replace(/^#\/?/, "") || ("surah/" + (S.lastRead || 1))).split("/");
   const [r, a, b] = parts;
   window.scrollTo(0, 0);
   if (!Quran.verified) return renderBroken();
   switch (r) {
     case "today": return renderToday();
+    case "mushaf": return renderSurah(S.lastRead || 1);
     case "quran": return renderSurahList();
     case "surah": return renderSurah(+a);
     case "learn": return renderLearn(a);
@@ -306,7 +307,7 @@ function route() {
     case "settings": return renderSettings();
     case "library": return renderLibrary();
     case "about": return renderAbout();
-    default: location.hash = "#/today";
+    default: location.hash = "#/surah/" + (S.lastRead || 1);
   }
 }
 addEventListener("hashchange", route);
@@ -324,7 +325,7 @@ function hijri() {
   catch (e) { return ""; }
 }
 function renderToday() {
-  setTop("Hifz", { tab: "today", right: `<a class="icon-btn" href="#/settings" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 01-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 010-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 014 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 010 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg></a>` });
+  setTop("Teacher", { tab: "today", right: `<a class="icon-btn" href="#/settings" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 01-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 010-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 014 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 010 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg></a>` });
   graduate();
   const p = pending(), nx = p ? null : nextChunk(), lock = sabaqLock();
   const sq = sabqiLessons(), mz = manzilToday();
@@ -391,18 +392,9 @@ function renderToday() {
   else note = `Recite your Sabqi and Manzil, then take your new sabaq.`;
 
   view().innerHTML = `
-    <section class="hero">
-      <div class="greet">Assalāmu ʿalaykum</div>
-      <div class="date">${now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</div>
-      <div class="hijri">${esc(hijri())}</div>
-      <div class="hero-stats">
-        <div><b>${streak()}</b><span>day streak</span></div>
-        <div><b>${memorizedVerseCount()}</b><span>verses memorized</span></div>
-        <div><b>${doneN}/${tasks.length}</b><span>today's lessons</span></div>
-      </div>
-    </section>
+    <p class="muted small" style="margin:4px 2px 12px">Your Hifz method, only when you want it: Sabaq · Sabqi · Manzil. The Mushaf and mic are your home.</p>
     <div class="ustad-note"><div class="av">U</div><div>${note}</div></div>
-    <div class="h-sec">Today's lessons</div>
+    <div class="h-sec">Today · ${doneN}/${tasks.length} done · ${streak()} day streak</div>
     ${sabaq}${sabqi}${manzil}
     ${weakKeys().length ? `<div class="h-sec">Strengthen</div>
       <a class="card tight row" href="#/test/practice/weak" style="text-decoration:none"><div class="grow"><b>Weak verses</b><div class="muted small">${weakKeys().length} verses where you made mistakes recently</div></div>${ICON.arrow}</a>` : ""}
@@ -556,7 +548,7 @@ function renderSurah(s) {
     if (ev.state === "uncertain") { M.note = "That word was unclear — it stays flagged. Repeat it clearly."; draw(); return; }
     if (ev.state === "confirmed" || ev.state === "suspected") {
       if (targetIdx != null) {
-        M.marks[targetIdx] = ev.state === "confirmed" && cls !== "added_word" ? "mis" : (M.marks[targetIdx] || "stuck");
+        M.marks[targetIdx] = cls !== "added_word" ? "mis" : (M.marks[targetIdx] || "stuck"); // strict: suspected flags red at once
         M.flags[targetIdx] = { code: cls, suspected: ev.state === "suspected" };
         const fw = words[targetIdx];
         M.lastFlag = { label: (ev.state === "suspected" ? "Possible " + label.toLowerCase() : label), word: fw ? fw.t : "", key: fw ? fw.key : "" };
@@ -578,7 +570,7 @@ function renderSurah(s) {
   }
 
   function startMic() {
-    if (M.phase === "loading" || M.phase === "listening") { stopMic().then(draw); return; }
+    if (M.phase === "listening") { stopMic().then(draw); return; }
     M.err = ""; M.note = "";
     if (!isMicSupported()) { M.phase = "error"; M.err = "Microphone needs HTTPS in Safari or Chrome. In-app browsers cannot use it."; draw(); return; }
     try {
@@ -610,6 +602,13 @@ function renderSurah(s) {
   }
 
   draw();
+  // Preload the voice engine in the background so the mic starts instantly.
+  if (!isTilawaReady()) {
+    M.phase = "loading"; M.progress = 0; draw();
+    ensureTilawa({ onProgress: p => { M.progress = p.fraction || 0; if (M.phase === "loading") draw(); } })
+      .then(() => { if (M.phase === "loading") { M.phase = "idle"; M.note = "Voice checker ready — tap the mic and recite."; draw(); } })
+      .catch(() => { if (M.phase === "loading") { M.phase = "idle"; draw(); } });
+  }
   view().onclick = e => {
     const b = e.target.closest("[data-mic]");
     if (b) {
@@ -1021,7 +1020,7 @@ function renderTest(kind, arg) {
           // Suspected: flag immediately (amber) + beep, so a mistake is never silent.
           // Lite sometimes never confirms (ends uncertain), so waiting = no flag at all.
           if (targetIdx != null && !T.micFlags[targetIdx]) {
-            T.marks[targetIdx] = T.marks[targetIdx] || "stuck";
+            T.marks[targetIdx] = "mis"; // strict
             T.micFlags[targetIdx] = { code: cls, source: "tilawa", suspected: true };
             const fw = words[targetIdx];
             T.micLastFlag = { label: "Possible " + label.toLowerCase(), word: fw ? fw.t : "", key: fw ? fw.key : "" };

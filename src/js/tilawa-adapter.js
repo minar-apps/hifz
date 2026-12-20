@@ -175,7 +175,7 @@ export async function startMicSession({
   onError,
 }) {
   const session = tilawa.startMemorization(passage, {
-    confirm: { after: "next-word" }, pronunciation: true,
+    confirm: { after: "next-word" }, pronunciation: true, minConfidence: 0.35,
   });
   const unsub = session.subscribe(event => {
     if (onEvent) onEvent(event);
