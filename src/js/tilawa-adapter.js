@@ -141,8 +141,8 @@ export function describeMicError(err) {
   if (!err) return "Could not start microphone check.";
   if (err.name === "AbortError") return "Download cancelled.";
   const code = err.code || err.name || "";
-  if (code === "denied" || code === "NotAllowedError") {
-    return "Microphone permission was denied. Allow microphone access in browser settings or use Self check.";
+  if (code === "denied" || code === "NotAllowedError" || /not allowed by the user agent|permission denied/i.test(err.message || "")) {
+    return "Microphone is blocked in this browser. Open this page in Safari (iPhone) or Chrome, tap Start listening, and allow microphone access when asked. In-app browsers (Muse, WhatsApp) cannot use the microphone.";
   }
   if (code === "unavailable" || code === "NotFoundError") {
     return "No microphone was found on this device. Use Self check or Ustad listens instead.";
