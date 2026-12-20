@@ -1,0 +1,9 @@
+{
+  "name": "Hifz — Quran Memorization",
+  "short_name": "Hifz",
+  "start_url": "./#/today",
+  "display": "standalone",
+  "background_color": "#f6f1e7",
+  "theme_color": "#0f3d34",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
