@@ -1,7 +1,7 @@
 /* Adapter wrapping @tilawa/core/web for real-time on-device Hifz checking.
    - Default tier: "lite" (tilawa-v3-lite-c16-l256-int8@1, ~24.9 MB) + ref-v3.json (~8.5 MB)
    - Telemetry: strictly OFF (telemetry: false)
-   - V5 pronunciation/Tajweed word verifier: strictly OUT for v1 (wordVerifier: false)
+   - V5 pronunciation/Tajweed word verifier: ON (pronunciation: true), like tilawa.dev
    - Audio never leaves the device; no backend, no API keys, $0 spend. */
 
 import { createTilawa, prepareMicrophone } from "@tilawa/core/web";
@@ -54,7 +54,7 @@ export async function ensureTilawa({ onProgress, signal } = {}) {
   inflightPromise = createTilawa({
     tier: "lite",
     telemetry: false,
-    wordVerifier: false, // V5 pronunciation/Tajweed verifier OUT for v1
+    wordVerifier: true, // V5 pronunciation/Tajweed verifier, like tilawa.dev
     onProgress,
     signal,
   })
@@ -175,7 +175,7 @@ export async function startMicSession({
   onError,
 }) {
   const session = tilawa.startMemorization(passage, {
-    confirm: { after: "next-word" },
+    confirm: { after: "next-word" }, pronunciation: true,
   });
   const unsub = session.subscribe(event => {
     if (onEvent) onEvent(event);
