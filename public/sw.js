@@ -1,7 +1,7 @@
 /* Offline support: app shell + Quran text cached; audio streams online.
    Strictly scoped to `hifz-*` caches so Tilawa's Cache API model storage
    (https://tilawa.dev/) is never intercepted or deleted on service worker updates. */
-const CACHE = "hifz-v2";
+const CACHE = "hifz-v3";
 const SHELL = [
   "./",
   "index.html",
@@ -49,7 +49,15 @@ self.addEventListener("fetch", e => {
           }
           return r;
         })
-        .catch(() => caches.match(e.request, { ignoreSearch: true }))
+        .catch(() =>
+          caches.match(e.request, { ignoreSearch: true }).then(m => {
+            if (m) return m;
+            if (e.request.mode === "navigate") {
+              return caches.match("index.html").then(idx => idx || caches.match("./"));
+            }
+            return new Response("Offline", { status: 503, statusText: "Offline" });
+          })
+        )
     );
   } else if (u.host.includes("fonts.g")) {
     e.respondWith(
@@ -59,7 +67,7 @@ self.addEventListener("fetch", e => {
           caches.open(CACHE).then(ca => ca.put(e.request, copy));
         }
         return r;
-      }))
+      }).catch(() => new Response("", { status: 504, statusText: "Font unavailable offline" })))
     );
   }
 });
