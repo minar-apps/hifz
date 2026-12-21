@@ -1,7 +1,7 @@
 /* Offline support: app shell + Quran text cached; audio streams online.
    Strictly scoped to `hifz-*` caches so Tilawa's Cache API model storage
    (https://tilawa.dev/) is never intercepted or deleted on service worker updates. */
-const CACHE = "hifz-v4";
+const CACHE = "hifz-v5";
 const SHELL = [
   "./",
   "index.html",

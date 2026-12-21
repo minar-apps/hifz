@@ -114,7 +114,7 @@ const DEFAULTS = {
     manzilPages: 5,
     strict: true,
     qsize: 30,
-    theme: "auto",
+    theme: "dark",
     font: "Amiri Quran",
     pronunciation: true,
     voiceTier: "auto",
@@ -129,6 +129,7 @@ const DEFAULTS = {
   manzilAfter: null,
   lastRead: null,
   onboarded: false,
+  uiThemeV2: true,
 };
 
 let S = load();
@@ -136,15 +137,25 @@ function load() {
   try {
     const raw = JSON.parse(localStorage.getItem(LS_KEY));
     if (raw && typeof raw === "object") {
-      return {
+      const settings = { ...DEFAULTS.settings, ...(raw.settings || {}) };
+      const needsThemeMig = !raw.uiThemeV2;
+      if (needsThemeMig && (!raw.settings || !raw.settings.theme || raw.settings.theme === "auto")) {
+        settings.theme = "dark";
+      }
+      const next = {
         ...DEFAULTS,
         ...raw,
-        settings: { ...DEFAULTS.settings, ...(raw.settings || {}) },
+        settings,
+        uiThemeV2: true,
         mem: raw.mem && typeof raw.mem === "object" ? raw.mem : {},
         weak: raw.weak && typeof raw.weak === "object" ? raw.weak : {},
         lessons: Array.isArray(raw.lessons) ? raw.lessons : [],
         log: raw.log && typeof raw.log === "object" ? raw.log : {},
       };
+      if (needsThemeMig) {
+        try { localStorage.setItem(LS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+      }
+      return next;
     }
   } catch { /* ignore */ }
   return JSON.parse(JSON.stringify(DEFAULTS));
@@ -573,6 +584,7 @@ function triggerWordShake(el) {
 /* ------------------------------------------------------------- router */
 const view = () => $("#view");
 let cleanup = null;
+let pendingAutoMic = null;
 
 function route() {
   if (cleanup) { cleanup(); cleanup = null; }
@@ -585,7 +597,7 @@ function route() {
   $("#topTitle").onclick = null;
   document.body.classList.remove("mic-active", "has-mic-float");
 
-  const parts = (location.hash.replace(/^#\/?/, "") || ("surah/" + (S.lastRead || 1))).split("/");
+  const parts = (location.hash.replace(/^#\/?/, "") || "today").split("/");
   const [r, a, b] = parts;
   window.scrollTo(0, 0);
   if (!Quran.verified) return renderBroken();
@@ -601,7 +613,7 @@ function route() {
     case "settings": return renderSettings();
     case "library": return renderLibrary();
     case "about": return renderAbout();
-    default: location.hash = "#/surah/" + (S.lastRead || 1);
+    default: location.hash = "#/today";
   }
 }
 addEventListener("hashchange", route);
@@ -769,7 +781,7 @@ function gregDate() {
 }
 
 function renderToday() {
-  setTop("Teacher", {
+  setTop("Hifz", {
     tab: "today",
     right: `<a class="icon-btn" href="#/settings" aria-label="Settings">${ICON.gear}</a>`,
   });
@@ -780,9 +792,61 @@ function renderToday() {
   const doneN = tasks.filter(Boolean).length;
   const mv = memorizedVerseCount();
 
+  // Live bento stats
+  const now = new Date();
+  const shortDate = now.getDate() + " " + now.toLocaleDateString("en", { month: "short" });
+  const weekday = now.toLocaleDateString("en", { weekday: "long" });
+  const hDate = hijri();
+  const subTime = weekday + (hDate ? " · " + hDate : "");
+  const L = p || (nx && { s: nx.s, keys: nx.keys });
+  const curS = S.lastRead || (L ? L.s : 1);
+  const curJuz = Quran.juzOf(curS, 1);
+  const stk = streak();
+  const pct = Math.min(100, mv / 6236 * 100);
+  const pctDisplay = pct >= 10 ? String(Math.round(pct)) : pct > 0 ? pct.toFixed(1) : "0";
+  const capVisualPct = mv === 0 ? 10 : Math.max(12, Math.min(100, pct));
+
+  const ratio = tasks.length ? doneN / tasks.length : 0;
+  const dialR = 68;
+  const dialCirc = 2 * Math.PI * dialR;
+  const dashOffset = dialCirc * (1 - ratio);
+  const angleRad = (ratio * 360 - 90) * Math.PI / 180;
+  const dotX = 80 + dialR * Math.cos(angleRad);
+  const dotY = 80 + dialR * Math.sin(angleRad);
+  const dialTicks = Array.from({ length: 24 }, (_, idx) => {
+    const a = (idx * 15 - 90) * Math.PI / 180;
+    const x1 = 80 + 75 * Math.cos(a);
+    const y1 = 80 + 75 * Math.sin(a);
+    const r2 = idx % 6 === 0 ? 79 : 77.5;
+    const x2 = 80 + r2 * Math.cos(a);
+    const y2 = 80 + r2 * Math.sin(a);
+    return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" class="dial-tick${idx % 6 === 0 ? " is-major" : ""}"/>`;
+  }).join("");
+
+  const stkR = 26;
+  const stkCirc = 2 * Math.PI * stkR;
+  const stkFrac = stk > 0 ? Math.max(0.18, Math.min(1, stk / 30)) : 0.06;
+  const stkOffset = stkCirc * (1 - stkFrac);
+
+  const recObj = RECITERS.find(r => r.id === set().reciter);
+  const reciterShort = recObj ? recObj.name.split(" ").pop().replace(/^Al-|^As-/, "") : "Husary";
+
+  let lessonShortLabel = "Complete", tagCls = "ok", tagText = "Done", openAct = "go", openHref = "#/quran";
+  if (L) {
+    lessonShortLabel = lessonLabel(L);
+    if (lock === "done") {
+      tagCls = "ok"; tagText = "Accepted"; openAct = "go"; openHref = "#/surah/" + L.s;
+    } else if (lock === "sabqi") {
+      tagCls = "warn"; tagText = "Sabqi"; openAct = "go"; openHref = "#/test/sabqi";
+    } else if (p) {
+      tagCls = "gold"; tagText = `Step ${Math.min((p.step || 0) + 1, STEPS.length)}/${STEPS.length}`; openAct = "start-sabaq"; openHref = "#/learn/" + p.id;
+    } else {
+      tagCls = "brand"; tagText = "Sabaq"; openAct = "start-sabaq"; openHref = "";
+    }
+  }
+
   // Sabaq card
   let sabaq;
-  const L = p || (nx && { s: nx.s, keys: nx.keys });
   if (!L) {
     sabaq = `<div class="card lesson done"><div class="num">✓</div><div class="lesson-head"><h3>Sabaq</h3><span class="pill ok">Complete</span></div><div class="sub">Alhamdulillah — the entire Quran is marked as memorized.</div></div>`;
   } else {
@@ -840,25 +904,93 @@ function renderToday() {
   else if (p) note = `Continue your sabaq. Do not hurry — repeat until you can recite without looking.`;
   else note = `Recite your Sabqi and Manzil, then take your new sabaq.`;
 
-  const hDate = hijri();
   const wk = weakKeys();
+  const isAudioPlaying = Player.active && !Player.paused;
 
   view().innerHTML = `
-    <section class="hero">
-      <div class="hero-top">
-        <div>
-          <div class="greet">Assalāmu ʿAlaikum</div>
-          <div class="date">${esc(gregDate())}</div>
-          ${hDate ? `<div class="hijri">${esc(hDate)}</div>` : ""}
+    <div class="bento-home">
+      <section class="bento-main">
+        <div class="bento-top-row">
+          <div class="bento-date-block">
+            <div class="bento-date-big">${esc(shortDate)}</div>
+            <div class="bento-sub-time">${esc(subTime)}</div>
+          </div>
+          <div class="bento-badges">
+            <a class="bento-badge" href="#/surah/${curS}" title="Juz ${curJuz}">J${curJuz}</a>
+            <a class="bento-badge is-accent" href="#/progress" title="${stk} day streak">${stk}</a>
+          </div>
         </div>
-        <div class="hero-mark" aria-hidden="true">حفظ</div>
+        <div class="bento-block">
+          <div class="bento-block-meta">
+            <small>Current lesson</small>
+            <div class="bento-block-row"><b>${esc(lessonShortLabel)}</b><span class="bento-tag ${tagCls}">${esc(tagText)}</span></div>
+          </div>
+          <div class="bento-block-btns">
+            <button class="tactile-circle" data-act="listen-next" aria-label="Listen to lesson">${ICON.play}</button>
+            <button class="tactile-circle is-coral" data-act="${openAct}" data-href="${openHref}" aria-label="Open lesson">${ICON.arrow}</button>
+          </div>
+        </div>
+        <div class="bento-split">
+          <div class="bento-dial-wrap">
+            <div class="bento-dial">
+              <svg class="bento-dial-svg" viewBox="0 0 160 160" aria-hidden="true">
+                <g class="dial-ticks">${dialTicks}</g>
+                <circle class="dial-track" cx="80" cy="80" r="${dialR}" fill="none"/>
+                <circle class="dial-progress" cx="80" cy="80" r="${dialR}" fill="none" stroke-dasharray="${dialCirc.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}" transform="rotate(-90 80 80)"/>
+                <circle class="dial-dot" cx="${dotX.toFixed(2)}" cy="${dotY.toFixed(2)}" r="5.5"/>
+              </svg>
+              <div class="bento-dial-center">
+                <div class="bento-dial-val">${doneN}/${tasks.length || 1}</div>
+                <div class="bento-dial-sub">today's plan</div>
+              </div>
+            </div>
+          </div>
+          <div class="bento-media">
+            <div class="bento-blob-card"><span class="blob-dot"><i></i></span><div class="bento-blob"></div></div>
+            <div class="bento-media-lbl">${esc(Quran.surah(curS).tr)} · ${esc(reciterShort)}</div>
+            <div class="bento-twin">
+              <button data-act="open-mushaf" aria-label="Open Mushaf">${ICON.arrowLeft}</button>
+              <button class="is-playing-target${isAudioPlaying ? " is-active" : ""}" data-act="toggle-audio" aria-label="${isAudioPlaying ? "Pause recitation" : "Play recitation"}">${isAudioPlaying ? ICON.pause : ICON.play}</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="bento-action-bar">
+        <button class="bento-action-pill" data-act="live-mic"><span class="spark">✦</span><span>Start reciting</span></button>
+        <button class="bento-action-plus" data-act="open-picker" aria-label="Pick Surah or Juz">+</button>
       </div>
-      <div class="hero-stats">
-        <div><b class="tnum">${doneN}/${tasks.length || 1}</b><span>Today’s plan</span></div>
-        <div><b class="tnum">${streak()}</b><span>Day streak</span></div>
-        <div><b class="tnum">${mv}</b><span>Memorized</span></div>
+
+      <div class="bento-trio">
+        <a class="bento-capsule-card" href="#/progress">
+          <div class="cap-val">${pctDisplay}%</div>
+          <div class="cap-sub">memorized</div>
+          <div class="bento-capsule-track"><div class="bento-capsule-fill" style="--fill-pct:${capVisualPct}%"></div></div>
+        </a>
+        <button class="bento-orb-card" data-act="live-mic">
+          <div><div class="orb-title">Recite Live</div><div class="orb-sub">Tilawa V5</div></div>
+          <div class="bento-orb"><span class="bento-orb-core"></span></div>
+          <div><div class="orb-title">Tap to begin</div><div class="orb-sub">anywhere</div></div>
+        </button>
+        <div class="bento-stack">
+          <div class="bento-toggle-card">
+            <div class="tog-title">Tajweed V5</div>
+            <div class="tog-sub" id="bentoTajState">${set().pronunciation ? "Active" : "Off"}</div>
+            <label class="switch xl"><input type="checkbox" data-bento-toggle="pronunciation" ${set().pronunciation ? "checked" : ""}><span></span></label>
+          </div>
+          <a class="bento-streak-card" href="#/progress">
+            <div class="bento-streak-ring">
+              <svg viewBox="0 0 64 64" aria-hidden="true">
+                <circle class="streak-track" cx="32" cy="32" r="${stkR}" fill="none"/>
+                <circle class="streak-progress" cx="32" cy="32" r="${stkR}" fill="none" stroke-dasharray="${stkCirc.toFixed(2)}" stroke-dashoffset="${stkOffset.toFixed(2)}" transform="rotate(-90 32 32)"/>
+              </svg>
+              <b>${stk}</b>
+            </div>
+            <div class="tog-sub">day streak</div>
+          </a>
+        </div>
       </div>
-    </section>
+    </div>
     <div class="ustad-note"><div class="av">U</div><div>${note}</div></div>
     <div class="h-sec">Daily Sabaq · Sabqi · Manzil</div>
     ${sabaq}${sabqi}${manzil}
@@ -868,12 +1000,57 @@ function renderToday() {
       <a class="card tight row link-card" href="#/surah/${S.lastRead}"><div class="grow"><b>${esc(Quran.surah(S.lastRead).tr)}</b><div class="muted small">Surah ${S.lastRead} · ${esc(Quran.surah(S.lastRead).en)}</div></div><span class="ar-mini">${esc(Quran.surah(S.lastRead).ar.replace(/^سُورَةُ\s*/, ""))}</span></a>` : ""}
   `;
 
+  const unsubPlayer = Player.onState(st => {
+    const btn = $(".bento-twin .is-playing-target");
+    if (!btn) return;
+    const playing = st.active && !st.paused;
+    btn.innerHTML = playing ? ICON.pause : ICON.play;
+    btn.setAttribute("aria-label", playing ? "Pause recitation" : "Play recitation");
+    btn.classList.toggle("is-active", playing);
+  });
+
   view().onclick = e => {
     const b = e.target.closest("[data-act]"); if (!b) return;
     const act = b.dataset.act;
-    if (act === "go") location.hash = b.dataset.href;
-    if (act === "start-sabaq") { const l = pending() || createLesson(nx.s, nx.keys); location.hash = "#/learn/" + l.id; }
-    if (act === "listen-next") Player.play(L.keys, { reps: 1, title: "Sabaq · " + lessonLabel(L) });
+    if (act === "go" && b.dataset.href) location.hash = b.dataset.href;
+    else if (act === "start-sabaq") { const l = pending() || createLesson(nx.s, nx.keys); location.hash = "#/learn/" + l.id; }
+    else if (act === "listen-next") {
+      if (L) Player.play(L.keys, { reps: 1, title: "Sabaq · " + lessonLabel(L) });
+      else Player.play(Quran.units(curS, num()).map(u => u.key), { reps: 1, title: Quran.surah(curS).tr });
+    } else if (act === "toggle-audio") {
+      if (Player.active) Player.toggle();
+      else Player.play(Quran.units(curS, num()).map(u => u.key), { title: Quran.surah(curS).tr });
+    } else if (act === "open-picker") {
+      openSurahPicker(curS);
+    } else if (act === "open-mushaf") {
+      location.hash = "#/surah/" + curS;
+    } else if (act === "live-mic") {
+      unlockAudioCue();
+      if (isMicSupported()) {
+        try {
+          pendingAutoMic = { prepared: prepareMicInGesture() };
+        } catch {
+          pendingAutoMic = null;
+        }
+      } else {
+        pendingAutoMic = null;
+      }
+      location.hash = "#/surah/" + (S.lastRead || 1);
+    }
+  };
+
+  view().onchange = e => {
+    const tg = e.target.closest('[data-bento-toggle="pronunciation"]');
+    if (!tg) return;
+    set().pronunciation = !!tg.checked;
+    save();
+    const lbl = $("#bentoTajState");
+    if (lbl) lbl.textContent = tg.checked ? "Active" : "Off";
+    toast(tg.checked ? "Tajweed V5 active" : "Tajweed V5 off");
+  };
+
+  cleanup = () => {
+    unsubPlayer();
   };
 }
 
@@ -963,7 +1140,11 @@ function renderSurahList() {
 
 /* ------------------------------------------------------------- SURAH reader */
 function renderSurah(s) {
-  if (!(s >= 1 && s <= 114)) { location.hash = "#/quran"; return; }
+  if (!(s >= 1 && s <= 114)) {
+    if (pendingAutoMic) { try { pendingAutoMic.prepared?.release(); } catch { /* ignore */ } pendingAutoMic = null; }
+    location.hash = "#/quran";
+    return;
+  }
   let curSurah = s;
   let S_ = Quran.surah(curSurah);
   let us = [];
@@ -1537,14 +1718,16 @@ function renderSurah(s) {
     updateLevelVisuals(0);
   }
 
-  function startMic(fromVerseAyah) {
+  function startMic(fromVerseAyah, prePrepared) {
     if (M.phase === "listening" || M.phase === "starting") {
+      if (prePrepared) { try { prePrepared.release(); } catch { /* ignore */ } }
       stopMic().then(() => { if (!disposed) { syncDock(); syncStatus(); } });
       return;
     }
     M.err = "";
     M.note = "";
     if (!isMicSupported()) {
+      if (prePrepared) { try { prePrepared.release(); } catch { /* ignore */ } }
       M.phase = "error";
       M.err = "Microphone needs HTTPS in Safari or Chrome. In-app browsers cannot use it.";
       syncDock(); syncStatus();
@@ -1552,14 +1735,19 @@ function renderSurah(s) {
     }
     unlockAudioCue();
     let prepared;
-    try {
-      prepared = prepareMicInGesture();
+    if (prePrepared) {
+      prepared = prePrepared;
       M.prepared = prepared;
-    } catch (err) {
-      M.phase = "error";
-      M.err = describeMicError(err);
-      syncDock(); syncStatus();
-      return;
+    } else {
+      try {
+        prepared = prepareMicInGesture();
+        M.prepared = prepared;
+      } catch (err) {
+        M.phase = "error";
+        M.err = describeMicError(err);
+        syncDock(); syncStatus();
+        return;
+      }
     }
 
     // Explicit verse lock uses memorization mode on this surah; otherwise follow preference
@@ -1758,6 +1946,13 @@ function renderSurah(s) {
     stopMic();
     document.body.classList.remove("mic-active", "has-mic-float");
   };
+
+  if (pendingAutoMic) {
+    const handoff = pendingAutoMic;
+    pendingAutoMic = null;
+    M.freeMode = true;
+    startMic(undefined, handoff.prepared);
+  }
 }
 
 function verseSheet(key, keys, opts = {}) {
@@ -2187,7 +2382,7 @@ function renderTest(kind, arg) {
       ${bad.length ? `<div class="h-sec">Verses to strengthen</div><div class="card mushaf-card">${renderVerses(bad, words.filter(w => bad.includes(w.key)), { block: true, headers: true, cls: w => T.marks[w.i] || "" })}</div>` : ""}
       <div class="dock">
         ${!pass && spec.kind === "sabaq" ? `<button class="btn" data-a="back-learn">Back to sabaq</button>` : `<button class="btn" data-a="again">Recite again</button>`}
-        <button class="btn primary" data-a="home">${spec.kind === "practice" && arg && arg.startsWith("surah-") ? "Back to surah" : "Teacher"}</button>
+        <button class="btn primary" data-a="home">${spec.kind === "practice" && arg && arg.startsWith("surah-") ? "Back to surah" : "Home"}</button>
       </div>`;
     window.scrollTo(0, 0);
   }
