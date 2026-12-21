@@ -5,8 +5,12 @@ import { QURAN_SHA256, RECITERS, COLLECTIONS, Quran } from "./collections.js";
 import {
   TILAWA_MODEL_ID,
   TILAWA_APPROX_MB,
+  getApproxMB,
   isMicSupported,
   isTilawaReady,
+  getTilawaInfo,
+  getTilawaTier,
+  resetTilawa,
   prepareMicInGesture,
   ensureTilawa,
   keysToTanzilRanges,
@@ -113,6 +117,8 @@ const DEFAULTS = {
     theme: "auto",
     font: "Amiri Quran",
     pronunciation: true,
+    voiceTier: "auto",
+    freeFollow: true,
     instantFlags: true,
     soundCue: true,
   },
@@ -694,7 +700,13 @@ function openDisplaySheet(onChange) {
       <div class="field"><span>Quran font</span><div class="choice cols-2">${opt("font", "Amiri Quran", "Amiri Quran")}${opt("font", "Scheherazade New", "Scheherazade")}</div></div>
       <div class="field"><span>Appearance</span><div class="choice cols-3">${opt("theme", "auto", "Auto")}${opt("theme", "light", "Light")}${opt("theme", "dark", "Dark")}</div></div>
       <div class="field"><span>Voice checker</span>
+        <div class="choice cols-3" style="margin-bottom:10px">
+          ${opt("voiceTier", "auto", "Auto", "Best for device")}
+          ${opt("voiceTier", "full", "Full", "~79 MB")}
+          ${opt("voiceTier", "lite", "Lite", "~35 MB")}
+        </div>
         <div class="toggle-list">
+          <label class="toggle-row"><div class="grow"><b>Follow anywhere on Mushaf</b><small>Auto-jump to any surah or verse you recite</small></div><span class="switch"><input type="checkbox" data-toggle="freeFollow" ${r.freeFollow !== false ? "checked" : ""}><span></span></span></label>
           <label class="toggle-row"><div class="grow"><b>Pronunciation & Tajweed (V5)</b><small>Check harakat, letters, madd, ghunnah & qalqalah</small></div><span class="switch"><input type="checkbox" data-toggle="pronunciation" ${r.pronunciation ? "checked" : ""}><span></span></span></label>
           <label class="toggle-row"><div class="grow"><b>Instant amber highlights</b><small>Show provisional flags before word confirmation</small></div><span class="switch"><input type="checkbox" data-toggle="instantFlags" ${r.instantFlags ? "checked" : ""}><span></span></span></label>
           <label class="toggle-row"><div class="grow"><b>Audio alert cue</b><small>Gentle double-tap tone on confirmed mistakes</small></div><span class="switch"><input type="checkbox" data-toggle="soundCue" ${r.soundCue ? "checked" : ""}><span></span></span></label>
@@ -717,7 +729,12 @@ function openDisplaySheet(onChange) {
     else if (v === "false") v = false;
     else if (!isNaN(+v)) v = +v;
     const numberingChanged = key === "numbering" && set().numbering !== v;
+    const tierChanged = key === "voiceTier" && set().voiceTier !== v;
     set()[key] = v; save(); applyTheme();
+    if (tierChanged) {
+      resetTilawa();
+      toast(`Voice model set to ${v} (~${getApproxMB(v)} MB)`);
+    }
     if (numberingChanged) { closeSheet(); route(); return; }
     draw();
     if (onChange) onChange(key);
@@ -947,18 +964,22 @@ function renderSurahList() {
 /* ------------------------------------------------------------- SURAH reader */
 function renderSurah(s) {
   if (!(s >= 1 && s <= 114)) { location.hash = "#/quran"; return; }
-  S.lastRead = s; save();
-  const S_ = Quran.surah(s);
-  const us = Quran.units(s, num());
-  const keys = us.map(u => u.key);
-  const words = wordsOf(keys);
-  const real = words.filter(w => !w.mark);
-  const posOf = new Map(real.map((w, i) => [w.i, i]));
-  const wordMap = buildTilawaWordMap(words, posOf, Quran.hasBism);
-  const ranges = keysToTanzilRanges(keys, Quran.hasBism);
-  const bismWordIndices = words.filter(w => !w.mark && w.key === s + ":0").map(w => w.i);
+  let curSurah = s;
+  let S_ = Quran.surah(curSurah);
+  let us = [];
+  let keys = [];
+  let words = [];
+  let real = [];
+  let posOf = new Map();
+  let wordMap = new Map();
+  let ranges = [];
+  let bismWordIndices = [];
+
+  S.lastRead = curSurah; save();
 
   let disposed = false;
+  let jumpBannerTimer = null;
+  let swapTimer = null;
   const peekTimers = new Map();
   const wordEls = new Map();
 
@@ -973,6 +994,7 @@ function renderSurah(s) {
     heard: "",
     readingFrom: "",
     level: 0,
+    freeMode: set().freeFollow !== false,
     cursorIdx: -1,
     hide: false,
     peeks: new Set(),
@@ -994,43 +1016,70 @@ function renderSurah(s) {
     btn.classList.toggle("is-active", isPlaying);
   }
 
-  setTop(S_.tr, {
-    tab: "quran",
-    immersive: false,
-    titleHtml: `<button class="surah-pill" data-open-picker aria-label="Switch Surah or Juz"><span class="sp-num">${s}</span><span class="sp-name">${esc(S_.tr)}</span><span class="sp-chev">${ICON.chevDown}</span></button>`,
-    right: `<button class="icon-btn" data-top="play" aria-label="${Player.active ? "Stop audio" : "Play surah"}">${Player.active ? ICON.stop : ICON.play}</button><button class="icon-btn" data-top="menu" aria-label="Surah options">${ICON.more}</button>`,
-  });
-  document.body.classList.add("has-mic-float");
+  function updateTopBarForSurah() {
+    setTop(S_.tr, {
+      tab: "quran",
+      immersive: false,
+      titleHtml: `<button class="surah-pill" data-open-picker aria-label="Switch Surah or Juz"><span class="sp-num">${curSurah}</span><span class="sp-name">${esc(S_.tr)}</span><span class="sp-chev">${ICON.chevDown}</span></button>`,
+      right: `<button class="icon-btn" data-top="play" aria-label="${Player.active ? "Stop audio" : "Play surah"}">${Player.active ? ICON.stop : ICON.play}</button><button class="icon-btn" data-top="menu" aria-label="Surah options">${ICON.more}</button>`,
+    });
+    document.body.classList.add("has-mic-float");
+  }
 
+  function buildSurahModel(targetS) {
+    curSurah = targetS;
+    S_ = Quran.surah(curSurah);
+    us = Quran.units(curSurah, num());
+    keys = us.map(u => u.key);
+    words = wordsOf(keys);
+    real = words.filter(w => !w.mark);
+    posOf = new Map(real.map((w, i) => [w.i, i]));
+    wordMap = buildTilawaWordMap(words, posOf, Quran.hasBism);
+    ranges = keysToTanzilRanges(keys, Quran.hasBism);
+    bismWordIndices = words.filter(w => !w.mark && w.key === curSurah + ":0").map(w => w.i);
+  }
+
+  function buildSurahBannerHtml() {
+    const pct = surahPct(curSurah);
+    return `<div class="ar">${esc(S_.ar)}</div>
+      <div class="meta">${esc(S_.en)} · ${S_.type === "Meccan" ? "Makki" : "Madani"} · ${Quran.verseCount(curSurah, num())} verses · Juz ${Quran.juzOf(curSurah, 1)} · p. ${Quran.pageOf(curSurah, 1)}</div>
+      ${pct > 0 ? `<div style="margin-top:8px"><span class="pill ok">${Math.round(pct * 100)}% memorized</span></div>` : ""}`;
+  }
+
+  function buildMushafInnerHtml() {
+    const byKey = {};
+    words.forEach(w => (byKey[w.key] = byKey[w.key] || []).push(w));
+    let html = "", lastPage = null;
+    us.forEach(u => {
+      const pg = Quran.pageOf(u.s, u.a);
+      if (pg !== lastPage && lastPage !== null) {
+        html += `<span class="page-mark">Page ${pg} · Juz ${Quran.juzOf(u.s, u.a)}</span>`;
+      }
+      lastPage = pg;
+      const ayaHtml = `<span class="aya-no">${AR(u.n)}</span>`;
+      const inner = renderVerseInner(byKey[u.key] || [], ayaHtml);
+      if (u.bism) html += `<div class="bism verse" data-key="${u.key}">${inner}</div>`;
+      else html += `<span class="verse" data-key="${u.key}">${inner}</span> `;
+    });
+    return html;
+  }
+
+  function buildSurahNavHtml() {
+    const prevS = curSurah > 1 ? Quran.surah(curSurah - 1) : null;
+    const nextS = curSurah < 114 ? Quran.surah(curSurah + 1) : null;
+    return `${prevS ? `<a class="btn ghost sm" href="#/surah/${prevS.n}">${ICON.arrowLeft} <span>${esc(prevS.tr)}</span></a>` : `<span></span>`}
+      ${nextS ? `<a class="btn ghost sm" href="#/surah/${nextS.n}"><span>${esc(nextS.tr)}</span> ${ICON.arrow}</a>` : `<span></span>`}`;
+  }
+
+  buildSurahModel(curSurah);
+  updateTopBarForSurah();
   const unsubPlayer = Player.onState(syncTopPlayIcon);
-
-  // Build static Mushaf HTML once for smooth 60fps updates
-  const byKey = {};
-  words.forEach(w => (byKey[w.key] = byKey[w.key] || []).push(w));
-  let mushafHtml = "", lastPage = null;
-  us.forEach(u => {
-    const pg = Quran.pageOf(u.s, u.a);
-    if (pg !== lastPage && lastPage !== null) {
-      mushafHtml += `<span class="page-mark">Page ${pg} · Juz ${Quran.juzOf(u.s, u.a)}</span>`;
-    }
-    lastPage = pg;
-    const ayaHtml = `<span class="aya-no">${AR(u.n)}</span>`;
-    const inner = renderVerseInner(byKey[u.key] || [], ayaHtml);
-    if (u.bism) mushafHtml += `<div class="bism verse" data-key="${u.key}">${inner}</div>`;
-    else mushafHtml += `<span class="verse" data-key="${u.key}">${inner}</span> `;
-  });
-
-  const pct = surahPct(s);
-  const showBismHeader = num() !== "ahmadi" && Quran.hasBism(s);
-  const prevS = s > 1 ? Quran.surah(s - 1) : null;
-  const nextS = s < 114 ? Quran.surah(s + 1) : null;
+  const showBismHeader = () => num() !== "ahmadi" && Quran.hasBism(curSurah);
 
   view().innerHTML = `
-    <div class="surah-banner">
-      <div class="ar">${esc(S_.ar)}</div>
-      <div class="meta">${esc(S_.en)} · ${S_.type === "Meccan" ? "Makki" : "Madani"} · ${Quran.verseCount(s, num())} verses · Juz ${Quran.juzOf(s, 1)} · p. ${Quran.pageOf(s, 1)}</div>
-      ${pct > 0 ? `<div style="margin-top:8px"><span class="pill ok">${Math.round(pct * 100)}% memorized</span></div>` : ""}
-    </div>
+    <div class="mic-jump-banner" id="micJumpBanner" hidden></div>
+
+    <div class="surah-banner" id="surahBanner">${buildSurahBannerHtml()}</div>
 
     <div class="mic-load-strip" id="micLoadStrip" hidden>
       <div class="row between" style="gap:8px;margin-bottom:4px">
@@ -1042,23 +1091,25 @@ function renderSurah(s) {
 
     <div class="mic-strip" id="micStrip" hidden></div>
 
-    <article class="card mushaf-card">
-      ${showBismHeader ? `<div class="bism header-bism">${esc(Quran.splitFirst(s).bism)}</div>` : ""}
-      <div class="mushaf" id="mushafBody">${mushafHtml}</div>
+    <article class="card mushaf-card" id="mushafCard">
+      <div class="bism header-bism" id="headerBism" ${showBismHeader() ? "" : "hidden"}>${showBismHeader() ? esc(Quran.splitFirst(curSurah).bism) : ""}</div>
+      <div class="mushaf" id="mushafBody">${buildMushafInnerHtml()}</div>
     </article>
 
-    <div class="surah-nav">
-      ${prevS ? `<a class="btn ghost sm" href="#/surah/${prevS.n}">${ICON.arrowLeft} <span>${esc(prevS.tr)}</span></a>` : `<span></span>`}
-      ${nextS ? `<a class="btn ghost sm" href="#/surah/${nextS.n}"><span>${esc(nextS.tr)}</span> ${ICON.arrow}</a>` : `<span></span>`}
-    </div>
+    <div class="surah-nav" id="surahNav">${buildSurahNavHtml()}</div>
 
     <div class="mic-float" id="micFloat">
       <button class="mic-side" data-mic="hide" id="micHideBtn" aria-label="Hide words">${ICON.eye}<span>Hide</span></button>
-      <button class="mic-big" data-mic="toggle" id="micBigBtn" aria-label="Start listening">${ICON.mic}</button>
+      <button class="mic-big" data-mic="toggle" id="micBigBtn" aria-label="Start listening" style="--mic-level:0">${ICON.mic}</button>
       <button class="mic-side" data-mic="display" aria-label="Display settings">${ICON.text}<span>Display</span></button>
     </div>`;
 
+  const jumpBanner = $("#micJumpBanner");
+  const surahBanner = $("#surahBanner");
+  const mushafCard = $("#mushafCard");
+  const headerBism = $("#headerBism");
   const mushafEl = $("#mushafBody");
+  const surahNav = $("#surahNav");
   const loadStrip = $("#micLoadStrip");
   const loadText = $("#micLoadText");
   const loadPct = $("#micLoadPct");
@@ -1067,15 +1118,87 @@ function renderSurah(s) {
   const micHideBtn = $("#micHideBtn");
   const micBigBtn = $("#micBigBtn");
 
-  $$(".w", mushafEl).forEach(el => wordEls.set(+el.dataset.w, el));
+  function indexWordElements() {
+    wordEls.clear();
+    $$(".w", mushafEl).forEach(el => wordEls.set(+el.dataset.w, el));
+  }
+  indexWordElements();
+
+  function showJumpBanner(text) {
+    if (!jumpBanner) return;
+    jumpBanner.textContent = text;
+    jumpBanner.hidden = false;
+    jumpBanner.classList.remove("show");
+    void jumpBanner.offsetWidth;
+    jumpBanner.classList.add("show");
+    clearTimeout(jumpBannerTimer);
+    jumpBannerTimer = setTimeout(() => {
+      if (disposed || !jumpBanner) return;
+      jumpBanner.hidden = true;
+      jumpBanner.classList.remove("show");
+    }, 3200);
+  }
+
+  function loadSurahDOM(newS, { fromAutoJump = false, focusRef = null } = {}) {
+    if (!(newS >= 1 && newS <= 114)) return;
+    peekTimers.forEach(t => clearTimeout(t));
+    peekTimers.clear();
+    M.peeks.clear();
+    M.recitedSet.clear();
+    M.activeEvents.clear();
+    M.buzzedIds.clear();
+    M.cursorIdx = -1;
+    M.lastFlag = null;
+    M.note = "";
+
+    buildSurahModel(newS);
+    S.lastRead = curSurah;
+    save();
+    try { history.replaceState(null, "", "#/surah/" + curSurah); } catch { /* ignore */ }
+    updateTopBarForSurah();
+
+    if (surahBanner) surahBanner.innerHTML = buildSurahBannerHtml();
+    if (headerBism) {
+      const sh = showBismHeader();
+      headerBism.hidden = !sh;
+      headerBism.textContent = sh ? Quran.splitFirst(curSurah).bism : "";
+    }
+    if (mushafEl) {
+      mushafEl.innerHTML = buildMushafInnerHtml();
+      mushafEl.classList.toggle("hide-words", M.hide);
+    }
+    if (surahNav) surahNav.innerHTML = buildSurahNavHtml();
+    indexWordElements();
+
+    if (mushafCard) {
+      mushafCard.classList.remove("swapping");
+      void mushafCard.offsetWidth;
+      mushafCard.classList.add("swapping");
+      clearTimeout(swapTimer);
+      swapTimer = setTimeout(() => { mushafCard && mushafCard.classList.remove("swapping"); }, 450);
+    }
+
+    if (fromAutoJump) {
+      const refNum = focusRef
+        ? displayVerseRef(`${curSurah}:${focusRef.ayah}`, false)
+        : `${curSurah}:1`;
+      showJumpBanner(`Switched to ${S_.tr} · ${refNum}`);
+    }
+    syncStatus();
+  }
 
   function wordMarkFor(idx) {
     let best = "";
     for (const ev of M.activeEvents.values()) {
       if (ev.wordIndex !== idx) continue;
       if (ev.state === "confirmed") {
-        if (ev.errorClass !== "added_word") return "mis";
-        best = "stuck";
+        if (ev.category === "pronunciation") {
+          if (best !== "mis" && best !== "stuck") best = "tajweed";
+        } else if (ev.errorClass === "added_word") {
+          if (best !== "mis") best = "stuck";
+        } else {
+          return "mis";
+        }
       } else if (ev.state === "suspected" && best === "") {
         best = "provisional";
       }
@@ -1106,9 +1229,23 @@ function renderSurah(s) {
     loadStrip.hidden = !show;
     if (!show) return;
     const p = Math.round((M.progress || 0) * 100);
-    loadText.textContent = `${formatProgressStage(M.progressStage)} (one-time ~${TILAWA_APPROX_MB} MB)`;
+    const approxMb = getApproxMB(set().voiceTier || "auto");
+    loadText.textContent = `${formatProgressStage(M.progressStage)} (one-time ~${approxMb} MB)`;
     loadPct.textContent = `${p}%`;
     loadBar.style.width = `${p}%`;
+  }
+
+  function updateLevelVisuals(lvl) {
+    if (micBigBtn) micBigBtn.style.setProperty("--mic-level", lvl.toFixed(3));
+    const eq = $("#micEq");
+    if (eq) {
+      const scales = [0.55, 0.85, 1.0, 0.8, 0.5];
+      const bars = eq.children;
+      for (let i = 0; i < bars.length; i++) {
+        const h = Math.round(4 + lvl * 14 * scales[i % scales.length]);
+        bars[i].style.height = h + "px";
+      }
+    }
   }
 
   function syncDock() {
@@ -1122,6 +1259,7 @@ function renderSurah(s) {
     micBigBtn.classList.toggle("starting", isStarting);
     micBigBtn.innerHTML = isListening ? ICON.stop : isStarting ? `<span class="mic-spin"></span>` : ICON.mic;
     micBigBtn.setAttribute("aria-label", isListening ? "Stop listening" : isStarting ? "Cancel starting microphone" : "Start listening");
+    if (!isListening) updateLevelVisuals(0);
     document.body.classList.toggle("mic-active", isListening);
   }
 
@@ -1140,7 +1278,7 @@ function renderSurah(s) {
     const stText = M.phase === "starting"
       ? (M.engine === "preloading" ? `Starting once engine downloads (${Math.round(M.progress * 100)}%)…` : "Opening microphone…")
       : M.phase === "listening"
-        ? (M.state === "locked" ? (M.readingFrom || "Following recitation") : M.state === "ambiguous" ? "Paused — repeat clearly" : M.state === "lost" ? "Position lost — keep reciting" : "Listening… recite aloud")
+        ? (M.state === "locked" ? (M.readingFrom || "Following recitation") : M.state === "ambiguous" ? "Paused — repeat clearly" : M.state === "lost" ? "Position lost — keep reciting" : M.freeMode ? "Listening anywhere in Quran…" : "Listening… recite aloud")
         : "Voice checker";
 
     const confirmedCount = [...M.activeEvents.values()].filter(e => e.state === "confirmed").length;
@@ -1150,12 +1288,14 @@ function renderSurah(s) {
     if (M.lastFlag) {
       const f = M.lastFlag;
       const isProv = f.state === "suspected";
-      alertHtml = `<div class="${isProv ? "mic-flag-prov" : "mic-flag-big"}">
+      const isTaj = f.category === "pronunciation";
+      alertHtml = `<div class="${isProv || isTaj ? "mic-flag-prov" : "mic-flag-big"}">
         <div class="row between" style="gap:8px;align-items:flex-start">
           <div>
-            <b>${isProv ? "Possible " + esc(f.label.toLowerCase()) : "✕ " + esc(f.label)}</b>
-            ${f.category === "pronunciation" ? ` <span class="pill ${isProv ? "warn" : "bad"}">Tajweed</span>` : ""}
-            ${f.detail ? `<div class="small" style="margin-top:2px;opacity:.9">${esc(f.detail)}</div>` : ""}
+            <b>${isProv ? "Possible " + esc(f.label.toLowerCase()) : (isTaj ? "Tajweed · " : "✕ ") + esc(f.label)}</b>
+            ${isTaj ? ` <span class="pill ${isProv ? "warn" : "gold"}">V5</span>` : ""}
+            ${f.detail ? `<div class="small" style="margin-top:2px;opacity:.92">${esc(f.detail)}</div>` : ""}
+            ${f.tip ? `<div class="small muted" style="margin-top:3px">${esc(f.tip)}</div>` : ""}
           </div>
           ${f.displayRef ? `<span class="small muted" style="white-space:nowrap">${esc(f.displayRef)}</span>` : ""}
         </div>
@@ -1165,11 +1305,14 @@ function renderSurah(s) {
       alertHtml = `<div class="mic-note-inline">${esc(M.note)}</div>`;
     }
 
+    const modeBtn = `<button class="mic-mode-btn ${M.freeMode ? "on" : ""}" data-mic="mode" title="Switch between following anywhere in the Quran or locking to this surah">${M.freeMode ? "Follow anywhere" : "Lock surah"}</button>`;
+
     micStrip.innerHTML = `
       <div class="mic-status-bar">
         <span class="mic-status ${esc(stClass)}"><i class="dot"></i><span>${esc(stText)}</span></span>
-        <div class="row" style="gap:8px">
-          ${M.phase === "listening" ? `<div class="mic-meter" aria-label="Microphone level"><i id="micMeterFill" style="width:${M.level}%"></i></div>` : ""}
+        <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-end">
+          ${modeBtn}
+          ${M.phase === "listening" ? `<span class="mic-eq" id="micEq" aria-label="Voice activity"><i></i><i></i><i></i><i></i><i></i></span>` : ""}
           ${confirmedCount ? `<span class="pill bad tnum">${confirmedCount}</span>` : ""}
           ${provCount ? `<span class="pill warn tnum">${provCount}?</span>` : ""}
           ${hasMistakes || M.recitedSet.size ? `<button class="btn ghost xs" data-mic="clear">Clear</button>` : ""}
@@ -1177,6 +1320,43 @@ function renderSurah(s) {
       </div>
       ${M.phase === "listening" && M.heard ? `<div class="mic-heard">Heard: <span class="ar-heard">${esc(M.heard)}</span></div>` : ""}
       ${alertHtml}`;
+    if (M.phase === "listening") updateLevelVisuals(M.level);
+  }
+
+  function openWordFlagSheet(wordIndex) {
+    const items = [...M.activeEvents.values()].filter(e => e.wordIndex === wordIndex);
+    if (!items.length) return false;
+    const fw = words[wordIndex];
+    const verseKey = fw ? fw.key : null;
+    const listHtml = items.map(it => {
+      const isPron = it.category === "pronunciation";
+      const isProv = it.state === "suspected";
+      const cls = isPron || isProv ? "warn" : "bad";
+      return `<div class="flag-sheet-item ${cls}">
+        <div class="row between" style="gap:8px">
+          <b>${esc(it.label)}</b>
+          <span class="pill ${isPron ? "warn" : isProv ? "warn" : "bad"}">${isPron ? "Tajweed" : isProv ? "Check" : "Mistake"}</span>
+        </div>
+        ${it.detail ? `<div class="small" style="margin-top:4px">${esc(it.detail)}</div>` : ""}
+        ${it.tip ? `<div class="flag-tip small muted" style="margin-top:4px">${esc(it.tip)}</div>` : ""}
+      </div>`;
+    }).join("");
+    sheet(`
+      ${fw ? `<div class="flag-sheet-word">${esc(fw.t)}</div>` : ""}
+      <div class="stack">${listHtml}</div>
+      ${verseKey ? `<button class="btn primary block" style="margin-top:16px" data-flag-act="listen">${ICON.play} Listen to this verse</button>` : ""}`,
+      e => {
+        if (e.target.closest('[data-flag-act="listen"]') && verseKey) {
+          closeSheet();
+          Player.play([verseKey], { title: `${S_.tr} · ${displayVerseRef(verseKey, false)}` });
+        }
+      },
+      {
+        title: "Word feedback",
+        subtitle: verseKey ? `${S_.tr} · ${displayVerseRef(verseKey, false)}` : S_.tr,
+      }
+    );
+    return true;
   }
 
   function clearSessionMarks() {
@@ -1217,17 +1397,25 @@ function renderSurah(s) {
 
     if (ev.type === "position") {
       M.state = ev.state || "acquiring";
+      const obs = ev.observed && ev.observed[0];
+
+      // Auto-jump to another surah seamlessly when reciting in Follow anywhere mode
+      if (M.freeMode && ev.state === "locked" && obs && obs.word &&
+          typeof obs.word.surah === "number" && obs.word.surah >= 1 && obs.word.surah <= 114 &&
+          obs.word.surah !== curSurah) {
+        loadSurahDOM(obs.word.surah, { fromAutoJump: true, focusRef: obs.word });
+      }
 
       if (Array.isArray(ev.withdrawn)) {
         ev.withdrawn.forEach(ref => {
+          if (ref && typeof ref.surah === "number" && ref.surah !== curSurah) return;
           const hit = mapTilawaRef(ref, wordMap);
           if (hit && M.recitedSet.delete(hit.wordIndex)) syncWord(hit.wordIndex);
         });
       }
 
-      const obs = ev.observed && ev.observed[0];
       if (obs) {
-        if (obs.prefix === "basmala" && bismWordIndices.length) {
+        if (obs.prefix === "basmala" && bismWordIndices.length && (!obs.word || obs.word.surah === curSurah)) {
           bismWordIndices.forEach(idx => {
             if (!M.recitedSet.has(idx)) { M.recitedSet.add(idx); syncWord(idx); }
           });
@@ -1242,7 +1430,7 @@ function renderSurah(s) {
             }
           }
         }
-        if (obs.word) {
+        if (obs.word && obs.word.surah === curSurah) {
           const oHit = mapTilawaRef(obs.word, wordMap);
           if (oHit && words[oHit.wordIndex]) {
             M.heard = words[oHit.wordIndex].t;
@@ -1252,9 +1440,8 @@ function renderSurah(s) {
       }
 
       const prevCur = M.cursorIdx;
-      const curHit = ev.expected
-        ? mapTilawaRef(ev.expected, wordMap)
-        : (obs && obs.word ? mapTilawaRef(obs.word, wordMap) : null);
+      const curRef = ev.expected || (obs && obs.word ? obs.word : null);
+      const curHit = curRef && curRef.surah === curSurah ? mapTilawaRef(curRef, wordMap) : null;
       if (curHit) {
         M.cursorIdx = curHit.wordIndex;
         if (!M.readingFrom) M.readingFrom = `${S_.tr} · ${displayVerseRef(curHit.key, false)}`;
@@ -1278,6 +1465,7 @@ function renderSurah(s) {
 
     if (ev.type !== "checker") return;
     const loc = ev.location && typeof ev.location.surah === "number" ? ev.location : null;
+    if (loc && loc.surah !== curSurah) return; // ignore stale checker events from another surah
     const hit = loc ? mapTilawaRef(loc, wordMap) : null;
     const targetIdx = hit ? hit.wordIndex : (M.cursorIdx >= 0 ? M.cursorIdx : null);
     const id = ev.id || `${ev.errorClass}:${targetIdx}`;
@@ -1306,6 +1494,7 @@ function renderSurah(s) {
       label: fmt.label,
       category: fmt.category,
       detail: fmt.detail,
+      tip: fmt.tip || "",
       word: fw ? fw.t : "",
       displayRef: fw ? displayVerseRef(fw.key, false) : "",
     };
@@ -1314,10 +1503,10 @@ function renderSurah(s) {
       M.activeEvents.set(id, entry);
       M.lastFlag = entry;
       M.note = "";
-      if (targetIdx != null) syncWord(targetIdx, !M.buzzedIds.has(id));
+      if (targetIdx != null) syncWord(targetIdx, !M.buzzedIds.has(id) && entry.category !== "pronunciation");
       if (!M.buzzedIds.has(id)) {
         M.buzzedIds.add(id);
-        playMistakeCue();
+        if (entry.category !== "pronunciation") playMistakeCue();
       }
       syncStatus();
       return;
@@ -1345,6 +1534,7 @@ function renderSurah(s) {
       M.phase = "idle";
       M.level = 0;
     }
+    updateLevelVisuals(0);
   }
 
   function startMic(fromVerseAyah) {
@@ -1372,6 +1562,10 @@ function renderSurah(s) {
       return;
     }
 
+    // Explicit verse lock uses memorization mode on this surah; otherwise follow preference
+    const useFreeMode = typeof fromVerseAyah !== "number" && M.freeMode;
+    if (typeof fromVerseAyah === "number") M.freeMode = false;
+
     // Clear previous session marks for a clean take
     M.activeEvents.clear();
     M.buzzedIds.clear();
@@ -1393,6 +1587,7 @@ function renderSurah(s) {
       : baseRange;
 
     ensureTilawa({
+      tier: set().voiceTier || "auto",
       signal: ctrl.signal,
       onProgress: p => {
         if (disposed) return;
@@ -1413,16 +1608,16 @@ function renderSurah(s) {
         syncLoadBar();
         return startMicSession({
           tilawa,
-          passage,
+          mode: useFreeMode ? "free" : "memorization",
+          passage: useFreeMode ? null : passage,
           prepared,
           pronunciation: !!set().pronunciation,
           onEvent,
           onLevel: db => {
             if (disposed) return;
-            const pctLvl = Math.max(0, Math.min(100, Math.round(((db + 60) / 60) * 100)));
-            M.level = pctLvl;
-            const fill = $("#micMeterFill");
-            if (fill) fill.style.width = pctLvl + "%";
+            const lvl = Math.max(0, Math.min(1, (db + 55) / 50));
+            M.level = lvl;
+            updateLevelVisuals(lvl);
           },
           onError: err => {
             if (disposed) return;
@@ -1456,10 +1651,11 @@ function renderSurah(s) {
   }
 
   // Non-blocking background preload (never hijacks mic button state)
-  if (!isTilawaReady()) {
+  if (!isTilawaReady() || getTilawaTier() !== (set().voiceTier || "auto")) {
     M.engine = "preloading";
     syncLoadBar();
     ensureTilawa({
+      tier: set().voiceTier || "auto",
       onProgress: p => {
         if (disposed) return;
         M.progress = p.fraction || 0;
@@ -1480,7 +1676,7 @@ function renderSurah(s) {
   }
 
   $("#topTitle").onclick = e => {
-    if (e.target.closest("[data-open-picker]")) openSurahPicker(s);
+    if (e.target.closest("[data-open-picker]")) openSurahPicker(curSurah);
   };
   $("#topRight").onclick = e => {
     const b = e.target.closest("[data-top]"); if (!b) return;
@@ -1488,7 +1684,7 @@ function renderSurah(s) {
       if (Player.active) Player.stop();
       else Player.play(keys, { title: S_.tr });
     } else {
-      surahMenu(s, keys);
+      surahMenu(curSurah, keys);
     }
   };
 
@@ -1503,11 +1699,36 @@ function renderSurah(s) {
         syncAllWords();
         syncDock();
       } else if (a === "display") {
-        openDisplaySheet();
+        openDisplaySheet(changedKey => {
+          if (changedKey === "freeFollow") {
+            M.freeMode = set().freeFollow !== false;
+            syncStatus();
+          } else if (changedKey === "voiceTier") {
+            M.engine = "preloading";
+            syncLoadBar();
+          }
+        });
+      } else if (a === "mode") {
+        M.freeMode = !M.freeMode;
+        set().freeFollow = M.freeMode;
+        save();
+        if (M.phase === "listening") {
+          stopMic().then(() => { if (!disposed) startMic(); });
+        } else {
+          syncStatus();
+        }
+        toast(M.freeMode ? "Following anywhere in Quran" : `Locked to ${S_.tr}`);
       } else if (a === "clear") {
         clearSessionMarks();
       }
       return;
+    }
+
+    // Tapping a flagged word opens its detailed mistake / Tajweed popover sheet
+    const flaggedEl = e.target.closest(".w.mis, .w.tajweed, .w.provisional, .w.stuck");
+    if (flaggedEl) {
+      const idx = +flaggedEl.dataset.w;
+      if (openWordFlagSheet(idx)) return;
     }
 
     // In Hide mode, tapping a word peeks ONLY that single word
@@ -1529,6 +1750,8 @@ function renderSurah(s) {
 
   cleanup = () => {
     disposed = true;
+    clearTimeout(jumpBannerTimer);
+    clearTimeout(swapTimer);
     peekTimers.forEach(t => clearTimeout(t));
     peekTimers.clear();
     unsubPlayer();
@@ -2129,6 +2352,7 @@ function renderTest(kind, arg) {
 
     const passage = ranges[T.rangeIdx] || ranges[0];
     ensureTilawa({
+      tier: set().voiceTier || "auto",
       signal: ctrl.signal,
       onProgress: p => {
         if (disposed || T.done || T.mode !== "mic") return;
@@ -2571,8 +2795,16 @@ function renderAbout() {
     </div>
     <div class="h-sec">On-device Mic check (Tilawa)</div>
     <div class="card stack">
-      <p class="small">Real-time recitation checking uses <b>@tilawa/core v2.5.1</b> (MIT License) with the <code>${TILAWA_MODEL_ID}</code> model (~24.9 MB), <code>ref-v3.json</code> (~8.5 MB), and the optional <b>V5 pronunciation & Tajweed verifier</b> (~2.2 MB, toggleable in Settings), cached separately from the app shell (<code>hifz-v3</code>).</p>
-      <p class="muted small">Telemetry is strictly off (<code>telemetry: false</code>). Audio never leaves your device. Hafs <i>rewaya</i> only; fast <i>hadr</i> and children’s voices are not supported. Full credits are in <code>THIRD_PARTY_NOTICES.md</code>.</p>
+      ${(() => {
+        const info = getTilawaInfo();
+        const activeTier = getTilawaTier();
+        const approx = getApproxMB(activeTier);
+        if (info) {
+          return `<p class="small">Loaded: <code>${esc(info.id || TILAWA_MODEL_ID)}</code> (${esc(info.tier || activeTier)} tier, <code>${esc(info.backend || "wasm")}</code>)${info.wordVerifier ? ` + V5 verifier <code>${esc(info.wordVerifier.id || "word-microscope")}</code>` : ""}.</p>`;
+        }
+        return `<p class="small">Real-time recitation checking uses <b>@tilawa/core v2.5.1</b> (MIT License). Current model setting: <b>${esc(activeTier)}</b> (~${approx} MB incl. <code>ref-v3.json</code> and the V5 pronunciation & Tajweed verifier), cached separately from the app shell (<code>hifz-v4</code>).</p>`;
+      })()}
+      <p class="muted small">Follow anywhere mode listens across all 6,236 verses and jumps your Mushaf automatically. Telemetry is strictly off (<code>telemetry: false</code>). Audio never leaves your device. Hafs <i>rewaya</i> only; fast <i>hadr</i> and children’s voices are not supported. Full credits are in <code>THIRD_PARTY_NOTICES.md</code>.</p>
     </div>
     <div class="h-sec">Tanzil licence</div>
     <div class="card"><pre style="white-space:pre-wrap;font-size:11.5px;margin:0;color:var(--ink-2)">${esc(d.license)}</pre>
@@ -2600,7 +2832,13 @@ function settingsForm(onboarding) {
       ${opt("strict", false, "Gentle", "1 mistake allowed · learn as many lessons as you like")}</div></div>
     ${onboarding ? "" : `
     <div class="field"><span>Voice checker</span>
+      <div class="choice cols-3" style="margin-bottom:10px">
+        ${opt("voiceTier", "auto", "Auto", "Best for device")}
+        ${opt("voiceTier", "full", "Full", "~79 MB")}
+        ${opt("voiceTier", "lite", "Lite", "~35 MB")}
+      </div>
       <div class="toggle-list">
+        <label class="toggle-row"><div class="grow"><b>Follow anywhere on Mushaf</b><small>Auto-jump to any surah or verse you recite</small></div><span class="switch"><input type="checkbox" data-toggle="freeFollow" ${r.freeFollow !== false ? "checked" : ""}><span></span></span></label>
         <label class="toggle-row"><div class="grow"><b>Pronunciation & Tajweed (V5)</b><small>Check harakat, letters, madd, ghunnah & qalqalah</small></div><span class="switch"><input type="checkbox" data-toggle="pronunciation" ${r.pronunciation ? "checked" : ""}><span></span></span></label>
         <label class="toggle-row"><div class="grow"><b>Instant amber highlights</b><small>Show provisional flags before word confirmation</small></div><span class="switch"><input type="checkbox" data-toggle="instantFlags" ${r.instantFlags ? "checked" : ""}><span></span></span></label>
         <label class="toggle-row"><div class="grow"><b>Audio alert cue</b><small>Gentle double-tap tone on confirmed mistakes</small></div><span class="switch"><input type="checkbox" data-toggle="soundCue" ${r.soundCue ? "checked" : ""}><span></span></span></label>
@@ -2628,7 +2866,14 @@ function bindSettings(root, redraw, signal) {
     if (v === "true") v = true;
     else if (v === "false") v = false;
     else if (!isNaN(+v)) v = +v;
-    set()[b.dataset.set] = v; save(); applyTheme(); redraw();
+    const key = b.dataset.set;
+    const tierChanged = key === "voiceTier" && set().voiceTier !== v;
+    set()[key] = v; save(); applyTheme();
+    if (tierChanged) {
+      resetTilawa();
+      toast(`Voice model set to ${v} (~${getApproxMB(v)} MB)`);
+    }
+    redraw();
   }, opts);
   root.addEventListener("change", e => {
     if (e.target.id === "reciter") { set().reciter = e.target.value; save(); }
