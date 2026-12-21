@@ -5,6 +5,7 @@ import { QURAN_SHA256, RECITERS, COLLECTIONS, Quran } from "./collections.js";
 import {
   TILAWA_MODEL_ID,
   TILAWA_APPROX_MB,
+  STRICT_MIN_CONFIDENCE,
   getApproxMB,
   isMicSupported,
   isTilawaReady,
@@ -98,6 +99,35 @@ function playMistakeCue() {
   } catch { /* ignore */ }
 }
 
+function playPronunciationCue() {
+  if (!set().soundCue || set().pronSoundCue === false) return;
+  try { if (navigator.vibrate) navigator.vibrate([25]); } catch { /* ignore */ }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!sharedAudioCtx) sharedAudioCtx = new AC();
+    const ctx = sharedAudioCtx;
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    const t0 = ctx.currentTime;
+    const notes = [
+      { off: 0, freq: 587, dur: 0.065 },
+      { off: 0.075, freq: 784, dur: 0.085 },
+    ];
+    notes.forEach(({ off, freq, dur }) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t0 + off);
+      gain.gain.setValueAtTime(0.0001, t0 + off);
+      gain.gain.exponentialRampToValueAtTime(0.06, t0 + off + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + off + dur);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t0 + off);
+      osc.stop(t0 + off + dur + 0.015);
+    });
+  } catch { /* ignore */ }
+}
+
 /* ---------------------------------------------------------------- state */
 const LS_KEY = "hifz.v1";
 const DEFAULTS = {
@@ -120,7 +150,9 @@ const DEFAULTS = {
     voiceTier: "auto",
     freeFollow: true,
     instantFlags: true,
+    strictChecking: false,
     soundCue: true,
+    pronSoundCue: true,
   },
   mem: {},        // key -> { st: "sabqi"|"manzil"|"known", since, mis, rev, last }
   weak: {},       // key -> { mis, last } for practice verses not yet in S.mem
@@ -714,14 +746,16 @@ function openDisplaySheet(onChange) {
       <div class="field"><span>Voice checker</span>
         <div class="choice cols-3" style="margin-bottom:10px">
           ${opt("voiceTier", "auto", "Auto", "Best for device")}
-          ${opt("voiceTier", "full", "Full", "~79 MB")}
-          ${opt("voiceTier", "lite", "Lite", "~35 MB")}
+          ${opt("voiceTier", "full", "Full", "~68 MB, sharper on phones")}
+          ${opt("voiceTier", "lite", "Lite", "~25 MB, fastest")}
         </div>
         <div class="toggle-list">
           <label class="toggle-row"><div class="grow"><b>Follow anywhere on Mushaf</b><small>Auto-jump to any surah or verse you recite</small></div><span class="switch"><input type="checkbox" data-toggle="freeFollow" ${r.freeFollow !== false ? "checked" : ""}><span></span></span></label>
           <label class="toggle-row"><div class="grow"><b>Pronunciation & Tajweed (V5)</b><small>Check harakat, letters, madd, ghunnah & qalqalah</small></div><span class="switch"><input type="checkbox" data-toggle="pronunciation" ${r.pronunciation ? "checked" : ""}><span></span></span></label>
+          <label class="toggle-row"><div class="grow"><b>Strict checking</b><small>Lower confidence bar (0.45 vs 0.60) to catch slight slips</small></div><span class="switch"><input type="checkbox" data-toggle="strictChecking" ${r.strictChecking ? "checked" : ""}><span></span></span></label>
           <label class="toggle-row"><div class="grow"><b>Instant amber highlights</b><small>Show provisional flags before word confirmation</small></div><span class="switch"><input type="checkbox" data-toggle="instantFlags" ${r.instantFlags ? "checked" : ""}><span></span></span></label>
           <label class="toggle-row"><div class="grow"><b>Audio alert cue</b><small>Gentle double-tap tone on confirmed mistakes</small></div><span class="switch"><input type="checkbox" data-toggle="soundCue" ${r.soundCue ? "checked" : ""}><span></span></span></label>
+          <label class="toggle-row"><div class="grow"><b>Pronunciation cue</b><small>Subtle chime on vowel & tajweed flags</small></div><span class="switch"><input type="checkbox" data-toggle="pronSoundCue" ${r.pronSoundCue !== false ? "checked" : ""}><span></span></span></label>
         </div>
       </div>
       <div class="field"><span>Verse numbering</span><div class="choice cols-2">${opt("numbering", "ahmadi", "Ahmadi", "Bismillah = v1")}${opt("numbering", "standard", "Standard", "Heading only")}</div></div>`;
@@ -1380,8 +1414,10 @@ function renderSurah(s) {
         } else {
           return "mis";
         }
-      } else if (ev.state === "suspected" && best === "") {
+      } else if (ev.state === "suspected" && (best === "" || best === "uncertain")) {
         best = "provisional";
+      } else if (ev.state === "uncertain" && best === "") {
+        best = "uncertain";
       }
     }
     return best;
@@ -1464,17 +1500,25 @@ function renderSurah(s) {
 
     const confirmedCount = [...M.activeEvents.values()].filter(e => e.state === "confirmed").length;
     const provCount = [...M.activeEvents.values()].filter(e => e.state === "suspected").length;
+    const uncertainCount = [...M.activeEvents.values()].filter(e => e.state === "uncertain").length;
 
     let alertHtml = "";
     if (M.lastFlag) {
       const f = M.lastFlag;
+      const isUncertain = f.state === "uncertain";
       const isProv = f.state === "suspected";
       const isTaj = f.category === "pronunciation";
-      alertHtml = `<div class="${isProv || isTaj ? "mic-flag-prov" : "mic-flag-big"}">
+      const boxCls = isUncertain ? "mic-flag-uncertain" : (isProv || isTaj ? "mic-flag-prov" : "mic-flag-big");
+      const titleTxt = isUncertain
+        ? esc(f.label)
+        : isProv
+          ? "Possible " + esc(f.label.toLowerCase())
+          : (isTaj ? "Tajweed · " : "✕ ") + esc(f.label);
+      alertHtml = `<div class="${boxCls}">
         <div class="row between" style="gap:8px;align-items:flex-start">
           <div>
-            <b>${isProv ? "Possible " + esc(f.label.toLowerCase()) : (isTaj ? "Tajweed · " : "✕ ") + esc(f.label)}</b>
-            ${isTaj ? ` <span class="pill ${isProv ? "warn" : "gold"}">V5</span>` : ""}
+            <b>${titleTxt}</b>
+            ${isUncertain ? ` <span class="pill warn">Low conf.</span>` : isTaj ? ` <span class="pill ${isProv ? "warn" : "gold"}">V5</span>` : ""}
             ${f.detail ? `<div class="small" style="margin-top:2px;opacity:.92">${esc(f.detail)}</div>` : ""}
             ${f.tip ? `<div class="small muted" style="margin-top:3px">${esc(f.tip)}</div>` : ""}
           </div>
@@ -1496,6 +1540,7 @@ function renderSurah(s) {
           ${M.phase === "listening" ? `<span class="mic-eq" id="micEq" aria-label="Voice activity"><i></i><i></i><i></i><i></i><i></i></span>` : ""}
           ${confirmedCount ? `<span class="pill bad tnum">${confirmedCount}</span>` : ""}
           ${provCount ? `<span class="pill warn tnum">${provCount}?</span>` : ""}
+          ${uncertainCount ? `<span class="pill warn tnum" title="Borderline hints — low confidence">${uncertainCount}~</span>` : ""}
           ${hasMistakes || M.recitedSet.size ? `<button class="btn ghost xs" data-mic="clear">Clear</button>` : ""}
         </div>
       </div>
@@ -1510,13 +1555,15 @@ function renderSurah(s) {
     const fw = words[wordIndex];
     const verseKey = fw ? fw.key : null;
     const listHtml = items.map(it => {
+      const isUncertain = it.state === "uncertain";
       const isPron = it.category === "pronunciation";
       const isProv = it.state === "suspected";
-      const cls = isPron || isProv ? "warn" : "bad";
+      const cls = isUncertain ? "uncertain" : (isPron || isProv ? "warn" : "bad");
+      const badgeTxt = isUncertain ? "Low conf." : isPron ? "Tajweed" : isProv ? "Check" : "Mistake";
       return `<div class="flag-sheet-item ${cls}">
         <div class="row between" style="gap:8px">
           <b>${esc(it.label)}</b>
-          <span class="pill ${isPron ? "warn" : isProv ? "warn" : "bad"}">${isPron ? "Tajweed" : isProv ? "Check" : "Mistake"}</span>
+          <span class="pill ${isUncertain || isPron || isProv ? "warn" : "bad"}">${badgeTxt}</span>
         </div>
         ${it.detail ? `<div class="small" style="margin-top:4px">${esc(it.detail)}</div>` : ""}
         ${it.tip ? `<div class="flag-tip small muted" style="margin-top:4px">${esc(it.tip)}</div>` : ""}
@@ -1651,16 +1698,12 @@ function renderSurah(s) {
     const targetIdx = hit ? hit.wordIndex : (M.cursorIdx >= 0 ? M.cursorIdx : null);
     const id = ev.id || `${ev.errorClass}:${targetIdx}`;
 
-    if (ev.state === "resolved" || ev.state === "uncertain") {
+    if (ev.state === "resolved") {
       const prev = M.activeEvents.get(id);
       M.activeEvents.delete(id);
       if (prev && prev.wordIndex != null) syncWord(prev.wordIndex);
-      if (ev.state === "resolved") {
-        if (M.lastFlag && M.lastFlag.id === id) M.lastFlag = null;
-        M.note = "Self-correction detected — flag cleared.";
-      } else if (M.lastFlag && M.lastFlag.id === id) {
-        M.lastFlag = null;
-      }
+      if (M.lastFlag && M.lastFlag.id === id) M.lastFlag = null;
+      M.note = "Self-correction detected — flag cleared.";
       syncStatus();
       return;
     }
@@ -1687,8 +1730,24 @@ function renderSurah(s) {
       if (targetIdx != null) syncWord(targetIdx, !M.buzzedIds.has(id) && entry.category !== "pronunciation");
       if (!M.buzzedIds.has(id)) {
         M.buzzedIds.add(id);
-        if (entry.category !== "pronunciation") playMistakeCue();
+        if (entry.category === "pronunciation") playPronunciationCue();
+        else playMistakeCue();
       }
+      syncStatus();
+      return;
+    }
+
+    if (ev.state === "uncertain") {
+      const hintEntry = {
+        ...entry,
+        label: "Check word — low confidence",
+        detail: [fmt.label, fmt.detail].filter(Boolean).join(" · "),
+      };
+      M.activeEvents.set(id, hintEntry);
+      if (!M.lastFlag || M.lastFlag.state === "uncertain") {
+        M.lastFlag = hintEntry;
+      }
+      if (targetIdx != null) syncWord(targetIdx);
       syncStatus();
       return;
     }
@@ -1800,6 +1859,7 @@ function renderSurah(s) {
           passage: useFreeMode ? null : passage,
           prepared,
           pronunciation: !!set().pronunciation,
+          minConfidence: set().strictChecking ? STRICT_MIN_CONFIDENCE : undefined,
           onEvent,
           onLevel: db => {
             if (disposed) return;
@@ -1913,7 +1973,7 @@ function renderSurah(s) {
     }
 
     // Tapping a flagged word opens its detailed mistake / Tajweed popover sheet
-    const flaggedEl = e.target.closest(".w.mis, .w.tajweed, .w.provisional, .w.stuck");
+    const flaggedEl = e.target.closest(".w.mis, .w.tajweed, .w.provisional, .w.uncertain, .w.stuck");
     if (flaggedEl) {
       const idx = +flaggedEl.dataset.w;
       if (openWordFlagSheet(idx)) return;
@@ -2266,14 +2326,16 @@ function renderTest(kind, arg) {
   }
 
   function micWordClass(idx) {
-    let confirmed = null, suspected = false;
+    let confirmed = null, suspected = false, uncertain = false;
     for (const ev of T.activeEvents.values()) {
       if (ev.wordIndex !== idx) continue;
       if (ev.state === "confirmed") { confirmed = ev.errorClass !== "added_word" ? "mis" : "stuck"; break; }
       if (ev.state === "suspected") suspected = true;
+      else if (ev.state === "uncertain") uncertain = true;
     }
     if (confirmed) return confirmed;
     if (suspected) return "provisional";
+    if (uncertain) return "uncertain";
     if (T.hide && T.peeks.has(idx)) return "peek";
     if (T.micPhase === "listening" && idx === T.cursorIdx) return T.hide ? "hid cursor" : "cursor";
     if (T.recitedSet.has(idx)) return "good";
@@ -2453,17 +2515,13 @@ function renderTest(kind, arg) {
     const targetIdx = hit ? hit.wordIndex : (real[T.cur] ? real[T.cur].i : null);
     const id = ev.id || `${ev.errorClass}:${targetIdx}`;
 
-    if (ev.state === "resolved" || ev.state === "uncertain") {
+    if (ev.state === "resolved") {
       const prev = T.activeEvents.get(id);
       T.activeEvents.delete(id);
       recomputeMarksFromEvents();
       if (prev && prev.wordIndex != null) syncWord(prev.wordIndex);
-      if (ev.state === "resolved") {
-        if (T.micLastFlag && T.micLastFlag.id === id) T.micLastFlag = null;
-        T.micNote = "Self-correction detected — flag cleared.";
-      } else if (T.micLastFlag && T.micLastFlag.id === id) {
-        T.micLastFlag = null;
-      }
+      if (T.micLastFlag && T.micLastFlag.id === id) T.micLastFlag = null;
+      T.micNote = "Self-correction detected — flag cleared.";
       syncScore();
       syncMicPanel();
       return;
@@ -2491,9 +2549,25 @@ function renderTest(kind, arg) {
       if (targetIdx != null) syncWord(targetIdx, !T.buzzedIds.has(id));
       if (!T.buzzedIds.has(id)) {
         T.buzzedIds.add(id);
-        playMistakeCue();
+        if (entry.category === "pronunciation") playPronunciationCue();
+        else playMistakeCue();
       }
       syncScore();
+      syncMicPanel();
+      return;
+    }
+
+    if (ev.state === "uncertain") {
+      const hintEntry = {
+        ...entry,
+        label: "Check word — low confidence",
+        detail: [fmt.label, fmt.detail].filter(Boolean).join(" · "),
+      };
+      T.activeEvents.set(id, hintEntry);
+      if (!T.micLastFlag || T.micLastFlag.state === "uncertain") {
+        T.micLastFlag = hintEntry;
+      }
+      if (targetIdx != null) syncWord(targetIdx);
       syncMicPanel();
       return;
     }
@@ -2570,6 +2644,7 @@ function renderTest(kind, arg) {
           passage,
           prepared,
           pronunciation: !!set().pronunciation,
+          minConfidence: set().strictChecking ? STRICT_MIN_CONFIDENCE : undefined,
           onEvent: handleTilawaEvent,
           onLevel: db => {
             if (disposed) return;
@@ -3029,14 +3104,16 @@ function settingsForm(onboarding) {
     <div class="field"><span>Voice checker</span>
       <div class="choice cols-3" style="margin-bottom:10px">
         ${opt("voiceTier", "auto", "Auto", "Best for device")}
-        ${opt("voiceTier", "full", "Full", "~79 MB")}
-        ${opt("voiceTier", "lite", "Lite", "~35 MB")}
+        ${opt("voiceTier", "full", "Full", "~68 MB, sharper on phones")}
+        ${opt("voiceTier", "lite", "Lite", "~25 MB, fastest")}
       </div>
       <div class="toggle-list">
         <label class="toggle-row"><div class="grow"><b>Follow anywhere on Mushaf</b><small>Auto-jump to any surah or verse you recite</small></div><span class="switch"><input type="checkbox" data-toggle="freeFollow" ${r.freeFollow !== false ? "checked" : ""}><span></span></span></label>
         <label class="toggle-row"><div class="grow"><b>Pronunciation & Tajweed (V5)</b><small>Check harakat, letters, madd, ghunnah & qalqalah</small></div><span class="switch"><input type="checkbox" data-toggle="pronunciation" ${r.pronunciation ? "checked" : ""}><span></span></span></label>
+        <label class="toggle-row"><div class="grow"><b>Strict checking</b><small>Lower confidence bar (0.45 vs 0.60) to catch slight slips</small></div><span class="switch"><input type="checkbox" data-toggle="strictChecking" ${r.strictChecking ? "checked" : ""}><span></span></span></label>
         <label class="toggle-row"><div class="grow"><b>Instant amber highlights</b><small>Show provisional flags before word confirmation</small></div><span class="switch"><input type="checkbox" data-toggle="instantFlags" ${r.instantFlags ? "checked" : ""}><span></span></span></label>
         <label class="toggle-row"><div class="grow"><b>Audio alert cue</b><small>Gentle double-tap tone on confirmed mistakes</small></div><span class="switch"><input type="checkbox" data-toggle="soundCue" ${r.soundCue ? "checked" : ""}><span></span></span></label>
+        <label class="toggle-row"><div class="grow"><b>Pronunciation cue</b><small>Subtle chime on vowel & tajweed flags</small></div><span class="switch"><input type="checkbox" data-toggle="pronSoundCue" ${r.pronSoundCue !== false ? "checked" : ""}><span></span></span></label>
       </div>
     </div>
     <div class="field"><span>Daily Manzil</span><div class="choice cols-4">${[2, 5, 10, 20].map(n => opt("manzilPages", n, n + "p", n === 20 ? "1 juz" : n === 10 ? "½ juz" : n === 5 ? "¼ juz" : "")).join("")}</div></div>

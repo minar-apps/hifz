@@ -9,6 +9,8 @@ import { createTilawa, prepareMicrophone } from "@tilawa/core/web";
 
 export const TILAWA_MODEL_ID = "tilawa-v3-lite-c16-l256-int8@1";
 export const TILAWA_APPROX_MB = 35; // lite model + ref-v3.json + V5 verifier
+export const DEFAULT_MIN_CONFIDENCE = 0.6;
+export const STRICT_MIN_CONFIDENCE = 0.45;
 
 const VALID_TIERS = new Set(["full", "lite", "auto"]);
 
@@ -492,8 +494,16 @@ export function formatTilawaError(ev) {
         tip = "Ease off this madd slightly sooner so it does not exceed its required count.";
       }
     }
-  } else if (ev && ev.expected && ev.observed && meta.category === "pronunciation") {
-    detail = `Expected ${ev.expected}`;
+  } else if (ev) {
+    const expected = typeof ev.expected === "string" ? ev.expected.trim() : "";
+    const observed = typeof ev.observed === "string" ? ev.observed.trim() : "";
+    if (expected && observed) {
+      detail = `Expected ${expected} · heard ${observed}`;
+    } else if (expected && meta.category === "pronunciation") {
+      detail = `Expected ${expected}`;
+    } else if (observed) {
+      detail = `Heard ${observed}`;
+    }
   }
   return {
     label: meta.label,
@@ -543,16 +553,20 @@ export async function startMicSession({
   passage = null,
   prepared,
   pronunciation = true,
+  minConfidence,
   onEvent,
   onLevel,
   onError,
 }) {
-  // Intentionally omit `minConfidence` so Tilawa uses its calibrated default (0.6).
+  const confPolicy = typeof minConfidence === "number" && Number.isFinite(minConfidence)
+    ? { minConfidence }
+    : {};
   const session = mode === "free" || !passage
-    ? tilawa.startFreeRecitation({ pronunciation: !!pronunciation })
+    ? tilawa.startFreeRecitation({ pronunciation: !!pronunciation, ...confPolicy })
     : tilawa.startMemorization(passage, {
         confirm: { after: "next-word" },
         pronunciation: !!pronunciation,
+        ...confPolicy,
       });
   const unsub = session.subscribe(event => {
     if (onEvent) onEvent(event);
